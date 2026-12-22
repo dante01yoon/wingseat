@@ -9,6 +9,7 @@ use std::io::{IsTerminal, Write};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -18,7 +19,11 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use crate::agent::{Reply, Request};
 use crate::gate::Vendor;
-use crate::{claude, codex, process};
+use crate::process::Family;
+use crate::{claude, codex};
+
+/// Short, because a process whose parent ends between two looks cannot be told from a stranger.
+const LOOK: Duration = Duration::from_millis(200);
 
 /// Main screen, visible cursor, no mouse reports, no bracketed paste, plain keys.
 const LEAVE_FULL_SCREEN: &str = "\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[<u";
@@ -39,6 +44,8 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
 
     let _terminal = Terminal::remember();
     let mut agent = agent.kill_on_drop(true).spawn()?;
+    let mut family = Family::of(&agent)?;
+    let mut look = tokio::time::interval(LOOK);
 
     // Ctrl-C goes to the whole terminal group. The agent decides what it means; we stay.
     let mut interrupt = signal(SignalKind::interrupt())?;
@@ -47,7 +54,8 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
     loop {
         tokio::select! {
             status = agent.wait() => {
-                let _ = tell(&mut host, &Request::Ended { left: 0 }).await;
+                // It ended by itself, so what it left running may be meant to stay.
+                let _ = tell(&mut host, &Request::Ended { left: warn_of(family.outlast().await) }).await;
                 return Ok(ExitCode::from(status?.code().unwrap_or(1) as u8));
             }
             reply = next_reply(&mut host) => {
@@ -58,18 +66,23 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
                 });
                 break;
             }
+            _ = look.tick() => family.look(),
             _ = interrupt.recv() => {}
             _ = terminate.recv() => break,
             _ = hangup.recv() => break,
         }
     }
-    let left = process::end(&mut agent).await?;
-    if left > 0 {
-        eprintln!("wingseat: {left} of the agent's processes are still running");
-    }
+    let left = warn_of(family.end(&mut agent).await?);
     // The host may be gone, which is one of the reasons to be here.
     let _ = tell(&mut host, &Request::Ended { left }).await;
     Ok(ExitCode::FAILURE)
+}
+
+fn warn_of(left: usize) -> usize {
+    if left > 0 {
+        eprintln!("wingseat: {left} processes that the agent may have started are still running");
+    }
+    left
 }
 
 /// Puts the terminal back as it was. An agent we had to kill leaves it in raw mode, and `codex` is a
