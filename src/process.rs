@@ -96,6 +96,9 @@ impl Family {
         let deadline = Instant::now() + GRACE;
         while agent.try_wait()?.is_none() {
             if Instant::now() > deadline {
+                // Frozen first, or a child it starts between the last look and its end gets away.
+                self.root.signal(libc::SIGSTOP);
+                self.kill_children();
                 agent.start_kill()?;
             }
             sleep(RESCAN).await;
