@@ -20,14 +20,13 @@ const BITRATE: i64 = 12_000_000;
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 pub struct Encoder {
-    // Unbounded because dropping one P-frame corrupts every later one. The reader only does
-    // non-blocking UDP sends, so it cannot fall behind.
-    output: UnboundedSender<EncodedFrame>,
     state: Mutex<State>,
 }
 
-#[derive(Default)]
 struct State {
+    // Unbounded because dropping one P-frame corrupts every later one. The reader only does
+    // non-blocking UDP sends, so it cannot fall behind. `None` once the source has ended.
+    output: Option<UnboundedSender<EncodedFrame>>,
     session: Option<CompressionSession>,
     last_image: Option<CFRetained<CVPixelBuffer>>,
     last_time: Option<HostTime>,
@@ -38,11 +37,12 @@ unsafe impl Send for State {}
 
 impl Encoder {
     pub fn new(output: UnboundedSender<EncodedFrame>) -> Self {
-        Self { output, state: Mutex::default() }
+        let state = State { output: Some(output), session: None, last_image: None, last_time: None };
+        Self { state: Mutex::new(state) }
     }
 
     pub fn encode(&self, image: &CVPixelBuffer, captured_at: HostTime) -> Result<()> {
-        self.state.lock().unwrap().encode(image, captured_at, false, &self.output)
+        self.state.lock().unwrap().encode(image, captured_at, false)
     }
 
     /// Re-encodes the last image as a keyframe. ScreenCaptureKit is silent while the screen is
@@ -50,20 +50,20 @@ impl Encoder {
     pub fn refresh(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
         match state.last_image.clone() {
-            Some(image) => state.encode(&image, HostTime::now(), true, &self.output),
+            Some(image) => state.encode(&image, HostTime::now(), true),
             None => Ok(()),
         }
+    }
+
+    /// The source has ended. The receiver sees its channel close.
+    pub fn finish(&self) {
+        self.state.lock().unwrap().output = None;
     }
 }
 
 impl State {
-    fn encode(
-        &mut self,
-        image: &CVPixelBuffer,
-        captured_at: HostTime,
-        keyframe: bool,
-        output: &UnboundedSender<EncodedFrame>,
-    ) -> Result<()> {
+    fn encode(&mut self, image: &CVPixelBuffer, captured_at: HostTime, keyframe: bool) -> Result<()> {
+        let Some(output) = self.output.clone() else { return Ok(()) };
         let size = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
         if self.session.as_ref().is_none_or(|s| s.size != size) {
             self.session = Some(CompressionSession::new(size)?);
@@ -74,7 +74,7 @@ impl State {
         self.last_image = Some(unsafe { CFRetained::retain(NonNull::from(image)) });
 
         let session = self.session.as_ref().expect("created above");
-        session.encode(image, captured_at, keyframe, output.clone())
+        session.encode(image, captured_at, keyframe, output)
     }
 }
 

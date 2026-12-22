@@ -142,6 +142,22 @@ async fn malformed_host_replies_block() {
     }
 }
 
+/// Losing the picture is not losing the viewer, but the viewer has to know.
+#[tokio::test]
+async fn a_failed_picture_is_reported_and_approvals_go_on() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    viewer.send(json!({ "type": "offer", "sdp": "v=0" })).await;
+    let failure = viewer.next().await.unwrap();
+    assert_eq!(failure["type"], "video_failed");
+    assert!(failure["reason"].as_str().unwrap().contains("H.264"));
+
+    let hook = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(hook).await;
+}
+
 /// Everything the agent can reach, asked for everything it could try.
 #[tokio::test]
 async fn the_agent_cannot_obtain_the_credential_or_approve() {
@@ -266,6 +282,7 @@ async fn stop_blocks_everything_and_ends_the_host() {
     viewer.send(json!({ "type": "stop" })).await;
     assert_eq!(read_line(&mut launcher).await["type"], "stop");
     assert_blocked(waiting, "stopped this session").await;
-    host.task.await.unwrap().unwrap();
+    (&mut host.task).await.unwrap().unwrap();
+    assert!(host.no_more_links(), "a stopped host does not invite another viewer");
     assert_blocked(hook(&host.socket, "Read").await, "host is not running").await;
 }
