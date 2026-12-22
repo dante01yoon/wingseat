@@ -1,0 +1,80 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail, ensure};
+use wingseat::host::{Config, Host};
+use wingseat::input::{Injector, InputSink};
+use wingseat::media::Source;
+use wingseat::{agent, hook, launch};
+
+const USAGE: &str = "\
+Watch the AI agent working on your Mac from any browser, approve what matters, take over any time.
+
+  wingseat host [--listen IP:PORT] [--control] [--test-pattern]
+      Show this Mac's screen and answer approvals. Prints a single-use link for the viewer.
+      --listen         a loopback, LAN or Tailscale address (default 127.0.0.1:7878)
+      --control        let the viewer use the mouse and keyboard (default: view-only)
+      --test-pattern   stream a synthetic picture instead of the screen
+
+  wingseat claude [ARGS...]
+      Run Claude Code with every risky action waiting for the viewer. Use another terminal.
+
+Both take --socket PATH before other options to use a socket other than ~/.wingseat/agent.sock.";
+
+const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
+const PATIENCE: Duration = Duration::from_secs(120);
+
+fn main() -> Result<ExitCode> {
+    let mut args = std::env::args().skip(1).peekable();
+    let command = args.next();
+    let socket = match args.next_if(|arg| arg == "--socket") {
+        Some(_) => PathBuf::from(args.next().context("--socket needs a path")?),
+        None => agent::default_socket()?,
+    };
+    let args = args.collect();
+    match command.as_deref() {
+        // Claude Code waits for this one on every tool call, so it skips the async runtime.
+        Some("hook") => Ok(hook::run(&socket)),
+        Some("host") => serve(host_config(args, socket)?),
+        Some("claude") => tokio::runtime::Runtime::new()?.block_on(launch::run(&socket, args)),
+        Some("--help" | "-h") => {
+            println!("{USAGE}");
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => bail!("expected a command\n\n{USAGE}"),
+    }
+}
+
+fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
+    let mut listen: SocketAddr = DEFAULT_LISTEN.parse()?;
+    let mut source = Source::Screen;
+    let mut control: Option<Box<dyn InputSink>> = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--listen" => listen = args.next().context("--listen needs IP:PORT")?.parse()?,
+            "--test-pattern" => source = Source::TestPattern,
+            "--control" => {
+                ensure!(
+                    Injector::is_permitted(),
+                    "--control needs System Settings > Privacy & Security > Accessibility \
+                     for the app you start Wingseat from"
+                );
+                control = Some(Box::new(Injector::default()));
+            }
+            _ => bail!("unknown option {arg}\n\n{USAGE}"),
+        }
+    }
+    Ok(Config { listen, socket, patience: PATIENCE, source, control })
+}
+
+fn serve(config: Config) -> Result<ExitCode> {
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result =
+        runtime.block_on(Host::run(config, |link| println!("Open once in the viewer's browser: {link}")));
+    // Do not wait for media threads; the process ends here.
+    runtime.shutdown_background();
+    result.map(|()| ExitCode::SUCCESS)
+}

@@ -1,0 +1,49 @@
+import { Clock } from "./pure.js";
+
+/**
+ * Receives the Mac's screen into a <video>. Each frame shown raises a `frameshown` event on the
+ * element with its age in milliseconds.
+ */
+export class ScreenVideo {
+  #peer = new RTCPeerConnection();
+  #element;
+  #clock = new Clock();
+
+  /** @param {HTMLVideoElement} element */
+  constructor(element) {
+    this.#element = element;
+    const { receiver } = this.#peer.addTransceiver("video", { direction: "recvonly" });
+    // Show frames as they arrive. Smoothness matters less than being current.
+    receiver.jitterBufferTarget = 0;
+    this.#peer.ontrack = ({ track }) => {
+      element.srcObject = new MediaStream([track]);
+    };
+    element.requestVideoFrameCallback(this.#onFrame);
+  }
+
+  async offer() {
+    await this.#peer.setLocalDescription();
+    return this.#peer.localDescription.sdp;
+  }
+
+  /** @param {string} sdp */
+  accept(sdp) {
+    return this.#peer.setRemoteDescription({ type: "answer", sdp });
+  }
+
+  /** @param {{sent: number, host_us: number}} pong */
+  syncClock({ sent, host_us }) {
+    this.#clock.sample(sent, host_us, performance.now());
+  }
+
+  close() {
+    this.#peer.close();
+  }
+
+  #onFrame = (_, { expectedDisplayTime, rtpTimestamp }) => {
+    this.#element.requestVideoFrameCallback(this.#onFrame);
+    if (rtpTimestamp === undefined || !Number.isFinite(this.#clock.errorMs)) return;
+    const detail = { ageMs: this.#clock.ageMs(expectedDisplayTime, rtpTimestamp), clockErrorMs: this.#clock.errorMs };
+    this.#element.dispatchEvent(new CustomEvent("frameshown", { detail }));
+  };
+}

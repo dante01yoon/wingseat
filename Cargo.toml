@@ -2,7 +2,7 @@
 name = "wingseat"
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.91"
 license = "Apache-2.0"
 description = "Watch the AI agent working on your Mac from any browser, approve what matters, take over any time."
 publish = false

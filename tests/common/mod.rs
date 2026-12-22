@@ -1,0 +1,229 @@
+//! A host, a scripted viewer and the real `wingseat hook` binary.
+
+use std::path::{Path, PathBuf};
+use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpStream, UnixStream};
+use tokio::process::{Child, Command};
+use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use wingseat::host::{Config, Host};
+use wingseat::input::{InputEvent, InputSink};
+use wingseat::media::Source;
+
+pub const WINGSEAT: &str = env!("CARGO_BIN_EXE_wingseat");
+pub const PATIENT: Duration = Duration::from_secs(60);
+const SOON: Duration = Duration::from_secs(5);
+
+/// What reached the mouse and keyboard, had they been real.
+#[derive(Clone, Default)]
+pub struct Recorder(pub Arc<Mutex<Vec<String>>>);
+
+impl InputSink for Recorder {
+    fn send(&mut self, event: InputEvent) {
+        self.0.lock().unwrap().push(format!("{event:?}"));
+    }
+    fn release_all(&mut self) {
+        self.0.lock().unwrap().push("release".into());
+    }
+}
+
+impl Recorder {
+    pub fn take(&self) -> Vec<String> {
+        std::mem::take(&mut self.0.lock().unwrap())
+    }
+}
+
+pub struct TestHost {
+    pub socket: PathBuf,
+    pub task: JoinHandle<anyhow::Result<()>>,
+    links: mpsc::UnboundedReceiver<String>,
+}
+
+impl TestHost {
+    pub async fn start(patience: Duration, control: Option<Recorder>) -> Self {
+        let socket = fresh_socket();
+        let (tx, links) = mpsc::unbounded_channel();
+        let config = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            socket: socket.clone(),
+            patience,
+            source: Source::TestPattern,
+            control: control.map(|recorder| Box::new(recorder) as Box<dyn InputSink>),
+        };
+        let task = tokio::spawn(Host::run(config, move |link| drop(tx.send(link.to_owned()))));
+        Self { socket, task, links }
+    }
+
+    pub async fn link(&mut self) -> Link {
+        let link = timeout(SOON, self.links.recv()).await.expect("a pairing link").unwrap();
+        Link::parse(&link)
+    }
+
+    pub async fn pair(&mut self) -> Viewer {
+        let link = self.link().await;
+        Viewer::pair(&link).await
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub address: String,
+    pub token: String,
+}
+
+impl Link {
+    pub fn parse(text: &str) -> Self {
+        let (_, link) = text.split_once("http://").expect("a link");
+        let (address, token) = link.trim().split_once("/#").expect("a token in the fragment");
+        Self { address: address.into(), token: token.into() }
+    }
+
+    pub async fn connect(&self, host: &str, origin: Option<&str>) -> Result<Viewer, tungstenite::Error> {
+        let mut request = format!("ws://{}/ws", self.address).into_client_request().unwrap();
+        request.headers_mut().insert("host", host.parse().unwrap());
+        if let Some(origin) = origin {
+            request.headers_mut().insert("origin", origin.parse().unwrap());
+        }
+        tokio_tungstenite::connect_async(request).await.map(|(socket, _)| Viewer { socket })
+    }
+
+    pub async fn connect_properly(&self) -> Viewer {
+        self.connect(&self.address, Some(&format!("http://{}", self.address))).await.unwrap()
+    }
+
+    /// The raw response to a GET, headers included.
+    pub async fn get(&self, path: &str, host: &str) -> String {
+        let mut stream = TcpStream::connect(&self.address).await.unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).await.unwrap();
+        response
+    }
+}
+
+pub struct Viewer {
+    socket: WebSocketStream<MaybeTlsStream<TcpStream>>,
+}
+
+impl Viewer {
+    pub async fn pair(link: &Link) -> Self {
+        let mut viewer = link.connect_properly().await;
+        viewer.send(json!({ "type": "pair", "token": link.token })).await;
+        viewer.status(|_| true).await;
+        viewer
+    }
+
+    pub async fn send(&mut self, message: Value) {
+        self.send_raw(Message::text(message.to_string())).await;
+    }
+
+    pub async fn send_raw(&mut self, message: Message) {
+        self.socket.send(message).await.unwrap();
+    }
+
+    /// The next message, or `None` once the host has closed the connection.
+    pub async fn next(&mut self) -> Option<Value> {
+        match timeout(Duration::from_secs(15), self.socket.next()).await.expect("a message or a close") {
+            Some(Ok(Message::Text(text))) => Some(serde_json::from_str(&text).unwrap()),
+            _ => None,
+        }
+    }
+
+    /// Waits for a status that satisfies `wanted`.
+    pub async fn status(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let message = self.next().await.expect("still connected");
+            if message["type"] == "status" && wanted(&message) {
+                return message;
+            }
+        }
+    }
+
+    /// Waits until exactly one action is waiting and returns its id.
+    pub async fn waiting_ask(&mut self) -> u64 {
+        let status = self.status(|status| status["asks"].as_array().unwrap().len() == 1).await;
+        status["asks"][0]["id"].as_u64().unwrap()
+    }
+
+    /// Everything sent before this has been handled once it returns.
+    pub async fn settle(&mut self) {
+        self.send(json!({ "type": "ping", "sent": 1.0 })).await;
+        while self.next().await.expect("still connected")["type"] != "pong" {}
+    }
+}
+
+pub fn fresh_socket() -> PathBuf {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let name = format!("wingseat-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+    std::env::temp_dir().join(name).join("agent.sock")
+}
+
+/// Starts the real hook the way Claude Code does, about to run `tool`.
+pub async fn hook(socket: &Path, tool: &str) -> Child {
+    let input = json!({
+        "session_id": "s", "hook_event_name": "PreToolUse", "cwd": "/tmp", "permission_mode": "bypassPermissions",
+        "tool_name": tool, "tool_input": { "command": "rm important.txt" },
+    });
+    hook_with_stdin(socket, &input.to_string()).await
+}
+
+pub async fn hook_with_stdin(socket: &Path, stdin: &str) -> Child {
+    let mut child = Command::new(WINGSEAT)
+        .args(["hook", "--socket"])
+        .arg(socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(stdin.as_bytes()).await.unwrap();
+    child
+}
+
+/// Exit code 2 is the one way to be sure Claude Code does not run the tool.
+pub async fn assert_blocked(hook: Child, reason: &str) {
+    let output = finish(hook).await;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains(reason), "expected {reason:?} in {stderr:?}");
+    assert!(output.stdout.is_empty());
+}
+
+pub async fn assert_allowed(hook: Child) {
+    let output = finish(hook).await;
+    assert_eq!(output.status.code(), Some(0));
+    let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(decision["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+}
+
+async fn finish(hook: Child) -> Output {
+    timeout(Duration::from_secs(15), hook.wait_with_output()).await.expect("the hook finishes").unwrap()
+}
+
+/// Sends one raw line on the agent socket and returns the first line that comes back.
+pub async fn agent_line(socket: &Path, line: &str) -> (Value, BufReader<UnixStream>) {
+    let mut stream = BufReader::new(UnixStream::connect(socket).await.unwrap());
+    stream.write_all(format!("{line}\n").as_bytes()).await.unwrap();
+    let reply = read_line(&mut stream).await;
+    (reply, stream)
+}
+
+pub async fn read_line(stream: &mut BufReader<UnixStream>) -> Value {
+    let mut reply = String::new();
+    timeout(SOON, stream.read_line(&mut reply)).await.expect("a reply").unwrap();
+    serde_json::from_str(&reply).unwrap()
+}
