@@ -1,0 +1,47 @@
+# Wingseat (working name) strategy
+
+2026-12-22. Living document. Private until the user decides to publish.
+
+## One line
+Watch the AI agent working on your Mac from any browser, approve what matters, and take the mouse whenever you want.
+
+## Who it is for
+A developer who leaves Claude Code, Codex or another agent running on a Mac and walks away.
+
+## Why it could win
+| Alternative | What it already does | What it leaves open |
+|---|---|---|
+| Claude Dispatch / Remote Control, Codex in ChatGPT | Official phone approval | One vendor's agents each. Live screen plus human takeover not confirmed: check |
+| freefall, Opensky, DeskDive | Agent controls the local desktop | No remote use found in README or issues. DeskDive's approval must be clicked on that PC |
+| QuickDesk (MIT, about 700 stars) | Remote desktop with MCP | iOS/Android "coming"; no approval gate found in its README. Has a web client |
+| TailRemote (AGPL, 13k stars) | Very fast browser remote desktop | Agents can install and diagnose it, not share the session. No outside PRs |
+| RustDesk | General remote desktop | Not built around agents |
+
+So phone approval alone is NOT the difference. The difference is one session shared by human and agent: live screen, approval in context, instant takeover, any agent, open source.
+
+## Principles
+1. View-only by default. Control is a separate grant.
+2. The agent can never approve itself. Approval comes only from a paired human device.
+3. Human input always wins and pauses the agent.
+4. No answer means no. A timeout is a denial.
+5. Private network only (localhost, LAN, Tailscale). No relay, no account, no telemetry.
+6. Use existing agents and existing WebRTC. Do not build an agent, a model harness or a WebRTC stack.
+7. Never copy code from AGPL projects (TailRemote, RustDesk). Licence: Apache-2.0.
+
+## Milestones
+- **M0, prove it:** Mac screen in a browser with measured latency; mouse and keyboard; one approval round trip from Claude Code. Throwaway quality is fine for the UI, not for the safety gate.
+- **M1, usable daily:** pairing by QR, device list and revoke, reconnect, Stop, takeover, action log, permission walkthrough, signed app.
+- **M2, launch:** 30-second demo, one-command install, README with measured numbers, Codex support, Face ID (WebAuthn) for approvals.
+- **Later:** Linux host, Windows host, audio, file transfer.
+
+## Go / no-go after M0
+Continue only if all hold; otherwise rethink before M1.
+- Capture-to-display latency on LAN, median 100 ms or less, measured and reproducible.
+- Text readable on an iPhone screen.
+- Approval works from the phone, and refusing, timing out or disconnecting blocks the action.
+- Hands-on check finds nobody already doing the shared session well.
+
+## Risks
+- Anthropic or OpenAI adds screen takeover. Answer: vendor-neutral, open source, ship early.
+- Prompt injection from the screen. Answer: principles 1 to 4.
+- Approval bypass: an agent with a shell can delete a file without touching our tools. The gate must sit on the agent's own permission hook too, and the README must say what is not covered.
