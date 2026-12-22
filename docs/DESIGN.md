@@ -19,7 +19,7 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 `Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 23 ways, one at a time, and the test notices each one.
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one.
 
 ## Why a PreToolUse command hook
 
@@ -52,12 +52,21 @@ What a Codex hook does not give us, and what we do about it:
 
 | We ran | Codex did | So |
 |---|---|---|
-| A hook that exits 1, aborts or times out | ran the command | A shell around the hook turns any failure into a block. The hook gives up a minute before Codex would |
-| A hook that exits 2 and prints nothing | ran the command | The shell always prints a reason |
+| A hook that exits 1, aborts, times out, or exits 2 and prints nothing | ran the command | `onFailure = "block"`. Codex does not list that setting, but its hash covers it: we ask twice, with and without, and refuse to start if the hash is the same |
+| An allow that does not change the input | took it for a failed hook | To allow a patch or an MCP call, the hook says nothing |
+| The background agent that tidies up memories | skipped the hooks of a session | `features.memories=false` for this run |
 | `write_stdin` into an approved `python3` | no hook saw it | Approval rewrites the command to start with `exec </dev/null` |
 | A hook that nobody reviewed | skipped it with a warning | We state the hash of our own hook for this run. We do not use `--dangerously-bypass-hook-trust`, which would also trust a project's hooks |
 
-The hash comes from `hooks/list`, and a second `hooks/list` proves that it took. That costs about a second per start.
+The hash comes from `hooks/list`, and another `hooks/list` proves that it took. That costs about a second per start.
+
+The answer holds only for the folder and settings we asked about, so the start has to match. A list of arguments that break this would always miss some. `wingseat codex` therefore passes on only what it knows: `exec`, one prompt, `-m`, `-i`, `-s`, `-a`, `-o`, `--add-dir`, `--color`, `--ephemeral`, `--json`, `--no-alt-screen`, `--output-schema`, `--skip-git-repo-check`, `--dangerously-bypass-approvals-and-sandbox`, and `-c` for `model_reasoning_effort` and `mcp_servers.NAME`. Codex may ask you to trust a folder after our check, so we ask about it as if you already did.
+
+## Whose process is it
+
+Stop must end what the agent started and nothing else. Only descent proves that, and only while the parent is alive, so the launcher keeps looking while the agent runs.
+
+A process group is not proof. The agent shares the terminal's foreground group with whatever else you started there. A session of its own would settle it, but takes the terminal away from the agent. A group of its own would mean handing the terminal back and forth on every Ctrl-Z, as a shell does, and a process could still leave it. So a stray in one of the agent's groups is reported and not signalled.
 
 ## Coming back
 

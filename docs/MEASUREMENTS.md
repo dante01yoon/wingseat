@@ -55,7 +55,7 @@ Neither covers a mobile network or a real phone. The time the agent itself takes
 
 ## Random sessions
 
-`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in under a second. They make 98,277 calls: 1,956 were allowed and ran, 79,990 were refused, and the rest were withdrawn, routine or unfinished. The test found no call that ran without a human's Allow for that call. These trials cover the gate, not the processes around it. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
+`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in a few seconds. They make 98,474 simulated calls: 1,963 ended in a simulated delivery, 80,178 were refused, and the rest were withdrawn, routine or unfinished. The test found no delivery without a simulated Allow for that very call. A crash is the gate being dropped. These trials cover the gate, not the processes around it: no agent, hook or tool runs. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
 
 ## Cost
 

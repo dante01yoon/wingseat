@@ -36,23 +36,25 @@ You need macOS 14 or later, Rust 1.91 or later, and Claude Code 2.1.332 or Codex
    target/release/wingseat codex "clean up the build directory"
    ```
 
+   For Codex, [only some arguments](docs/DESIGN.md#codex-the-same-hook-fewer-guarantees) are passed on. `resume` and `--cd` are not.
+
 Claude Code can read files freely. Codex reads with shell commands, so it asks for those too. Everything else waits for you, whatever permission mode the agent runs in. If you deny, do not answer within two minutes, or lose the connection, the action does not run.
 
 Two things work differently from starting the agent yourself, because [what you approve must be what runs](docs/THREAT_MODEL.md#what-is-approved-is-what-runs):
 
 - Claude Code keeps your `CLAUDE.md` but not your settings, skills, plugins or MCP servers. Add MCP servers with `--mcp-config`.
-- Codex has no web search or image generation, and approved commands cannot read input.
+- Codex has no web search, image generation or memories, and approved commands start with an empty standard input.
 
 While it runs:
 
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
 - **Stop session** kills the agent and the command it is running, then ends the host.
-- **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`.
+- **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only the program and a hash.
 
 On a phone with control: tap to click, swipe to scroll, hold and move to drag, hold and let go to right-click, pinch to zoom, and **Keyboard** to type.
 
-If the connection drops, the page comes back by itself. Requests that were waiting stay denied. On a LAN address, or after a reload on this Mac, open the new link that the host prints. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
+If the connection drops, the page comes back by itself. Requests that were waiting stay denied. On a LAN address, after a reload on this Mac, or if the `tailscale` command is missing, open the new link that the host prints. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
 ## Test it
 
@@ -62,7 +64,7 @@ node --test web/*.test.js
 npm --prefix bench install
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
 node bench/phone.mjs             # touch, two-tap approval, reconnecting, in a pretend iPhone
-node bench/mutants.mjs           # breaks the gate in 23 ways; the random test must notice each
+node bench/mutants.mjs           # breaks the gate in 26 ways; the random test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
@@ -75,7 +77,7 @@ No test needs a permission except `latency.mjs --screen` and `input.mjs`.
 | File | What it owns |
 |---|---|
 | `src/gate.rs` | Every approval decision. No I/O. Start here |
-| `src/viewer.rs`, `src/auth.rs` | The human's channel: page, WebSocket, pairing, devices |
+| `src/viewer.rs`, `src/auth.rs`, `src/tailscale.rs` | The human's channel: page, WebSocket, pairing, devices |
 | `src/agent.rs`, `src/hook.rs` | The agent's channel: socket and hook |
 | `src/launch.rs`, `src/claude.rs`, `src/codex.rs`, `src/process.rs` | Starting an agent with the gate in place, and ending it |
 | `src/card.rs`, `src/log.rs` | What an approval shows, and what is kept of it |
