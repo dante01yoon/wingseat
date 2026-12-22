@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as Cx, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -26,9 +26,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::auth::{Arrival, DeviceId, DeviceStatus, Seat, WayBack};
-use crate::gate::{AskId, Gate, Status, ViewerId};
-use crate::host::Host;
+use crate::auth::{Arrival, DeviceId, DeviceStatus, WayBack};
+use crate::gate::{AskId, Status, ViewerId};
+use crate::host::{Host, Viewing};
 use crate::input::InputEvent;
 use crate::log::Entry;
 use crate::media::{HostTime, Session};
@@ -141,25 +141,22 @@ impl App {
     /// a host in the background.
     async fn forget_on(&self, mut quit: Signal) -> Result<()> {
         while quit.recv().await.is_some() {
-            let mut needs_link = false;
-            self.host.revoke(|seat| {
-                seat.forget_all();
-                needs_link = self.host.pairing.retire() || !seat.is_taken();
-            });
+            self.host.forget_all();
             eprintln!("All devices are forgotten. Only a new link lets one in.");
-            // Otherwise someone is watching, and the new link comes when that connection has ended.
-            if needs_link {
-                self.show_link();
-            }
+            self.show_link();
         }
         Ok(())
     }
 
+    /// Unless someone has the seat. Then this is called again when they leave it.
     fn show_link(&self) {
         let _printing = self.printing.lock().unwrap();
-        // The token sits in the fragment, which browsers never send to a server.
-        let link = format!("http://{}/#{}", self.host.authority, self.host.pairing.renew());
-        (self.on_link)(&link);
+        if !self.host.is_stopped()
+            && let Some(token) = self.host.new_token()
+        {
+            // The token sits in the fragment, which browsers never send to a server.
+            (self.on_link)(&format!("http://{}/#{token}", self.host.authority));
+        }
     }
 }
 
@@ -292,10 +289,7 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
     let admission = match parse(first).ok()? {
         FromViewer::Pair { token } => {
             let user_agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok());
-            let admission = host.admit(|seat| match host.pairing.redeem(&token) {
-                true => seat.pair(user_agent.unwrap_or_default(), peer, Instant::now()),
-                false => Arrival::Unknown,
-            });
+            let admission = host.pair(&token, user_agent.unwrap_or_default(), peer);
             if admission == Err(Arrival::Unknown) {
                 return None;
             }
@@ -326,24 +320,17 @@ struct Paired {
 impl Paired {
     /// A refusal if the device was forgotten since it got the seat.
     fn greeting(&self, is_safe: bool) -> ToViewer {
-        self.app.host.seat(|seat| match seat.watching() {
-            Some(device) => {
-                ToViewer::Welcome { device: device.id, secret: seat.secret().filter(|_| is_safe) }
-            }
+        match self.app.host.seated() {
+            Some((device, secret)) => ToViewer::Welcome { device, secret: is_safe.then_some(secret) },
             None => ToViewer::Refused { busy: false },
-        })
+        }
     }
 }
 
 impl Drop for Paired {
     fn drop(&mut self) {
-        let host = &self.app.host;
-        host.as_viewer(self.viewer, Gate::viewer_lost);
-        release_input(host);
-        if !host.is_stopped() {
-            self.app.show_link();
-        }
-        host.seat(|seat| seat.stand_up(Instant::now()));
+        self.app.host.leave();
+        self.app.show_link();
     }
 }
 
@@ -384,7 +371,10 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                         video.shutdown().await;
                         let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
                             Ok((answer, session)) => {
-                                video.spawn(session.run());
+                                // That took a moment, and the picture is for the viewer only.
+                                if host.as_viewer(viewer, |_| drop(video.spawn(session.run()))).is_none() {
+                                    continue;
+                                }
                                 ToViewer::Answer { sdp: answer }
                             }
                             Err(error) => ToViewer::VideoFailed { reason: format!("{error:#}") },
@@ -394,32 +384,35 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                     FromViewer::Ping { sent } => {
                         heard.send_replace(());
                         // The page stores its new secret before it pings.
-                        host.seat(Seat::confirm);
+                        host.as_viewer(viewer, |viewing| viewing.confirm());
                         send(socket, &ToViewer::Pong { sent, host_us: HostTime::now().0 }).await?;
                     }
                     FromViewer::Decide { id, allow } => {
-                        host.as_viewer(viewer, |gate| gate.decide(id, allow, Instant::now()));
+                        host.as_viewer(viewer, |viewing| viewing.decide(id, allow));
                     }
-                    FromViewer::TakeOver => host.as_viewer(viewer, |gate| gate.take_over(Instant::now())),
-                    FromViewer::HandBack => {
-                        release_input(host);
-                        host.as_viewer(viewer, |gate| gate.hand_back(Instant::now()));
+                    FromViewer::TakeOver => drop(host.as_viewer(viewer, |viewing| viewing.take_over())),
+                    FromViewer::HandBack => drop(host.as_viewer(viewer, |viewing| viewing.hand_back())),
+                    FromViewer::Input { event } => {
+                        host.as_viewer(viewer, |viewing| viewing.input(event));
                     }
-                    FromViewer::Input { event } => inject(host, viewer, event),
-                    FromViewer::Session => send(socket, &session(host)).await?,
-                    FromViewer::Forget { device } => {
-                        host.revoke(|seat| seat.forget(device));
-                        // If it was this one, `attend` ends the connection.
-                        if host.watching().is_some() {
-                            send(socket, &session(host)).await?;
+                    FromViewer::Stop => drop(host.as_viewer(viewer, |viewing| viewing.stop())),
+                    FromViewer::Session => {
+                        if let Some(devices) = host.as_viewer(viewer, |viewing| viewing.devices()) {
+                            send(socket, &session(host, devices)).await?;
                         }
                     }
-                    FromViewer::Stop => host.stop(),
+                    // If it was this very device, `attend` ends the connection.
+                    FromViewer::Forget { device } => {
+                        let left = |viewing: &mut Viewing| viewing.forget(device).then(|| viewing.devices());
+                        if let Some(devices) = host.as_viewer(viewer, left).flatten() {
+                            send(socket, &session(host, devices)).await?;
+                        }
+                    }
                 }
             }
             _ = changes.changed() => {
-                if let Some(status) = host.status() {
-                    send(socket, &ToViewer::Status { status, can_control: host.control.is_some() }).await?;
+                if let Some(status) = host.status(viewer) {
+                    send(socket, &ToViewer::Status { status, can_control: host.can_control }).await?;
                 }
             }
             Some(ended) = video.join_next() => {
@@ -434,24 +427,8 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
     }
 }
 
-fn session(host: &Host) -> ToViewer {
-    ToViewer::Session { devices: host.seat(|seat| seat.list(Instant::now())), actions: host.log.recent() }
-}
-
-/// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else
-/// is dropped, because a few events can still be in flight right after handing back.
-fn inject(host: &Host, viewer: ViewerId, event: InputEvent) {
-    if let Some(control) = &host.control
-        && host.has_the_turn(viewer)
-    {
-        control.lock().unwrap().send(event);
-    }
-}
-
-fn release_input(host: &Host) {
-    if let Some(control) = &host.control {
-        control.lock().unwrap().release_all();
-    }
+fn session(host: &Host, devices: Vec<DeviceStatus>) -> ToViewer {
+    ToViewer::Session { devices, actions: host.log.recent() }
 }
 
 fn parse(message: Message) -> Result<FromViewer> {
@@ -469,30 +446,57 @@ async fn send(socket: &mut WebSocket, message: &ToViewer) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::Log;
     use std::net::Ipv4Addr;
 
     const HOME: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
+    fn app(name: &str) -> App {
+        let host = Arc::new(Host::for_test(name, None));
+        App { host, on_link: Arc::new(|_| {}), printing: Arc::default() }
+    }
+
+    fn pair(app: &App) -> Paired {
+        let token = app.host.new_token().expect("the seat is free");
+        Paired { app: app.clone(), viewer: app.host.pair(&token, "iPhone", HOME).unwrap() }
+    }
+
     #[tokio::test]
     async fn a_device_forgotten_between_its_return_and_the_welcome_is_not_the_viewer() {
-        let path = std::env::temp_dir().join(format!("wingseat-welcome-{}", std::process::id()));
-        let host = Arc::new(Host::for_test(Log::open(&path).unwrap()));
-        std::fs::remove_file(&path).unwrap();
-        let app = App { host: host.clone(), on_link: Arc::new(|_| {}), printing: Arc::default() };
-        let viewer = host.admit(|seat| seat.pair("iPhone", HOME, Instant::now())).unwrap();
-        let secret = host.seat(|seat| seat.secret()).unwrap();
-        drop(Paired { app: app.clone(), viewer });
+        let app = app("welcome");
+        let host = &app.host;
+        let paired = pair(&app);
+        let (_, secret) = host.seated().unwrap();
+        drop(paired);
 
         let viewer = host.come_back(&secret, Some(HOME)).await.unwrap();
-        host.revoke(|seat| seat.forget_all());
         let paired = Paired { app: app.clone(), viewer };
+        host.forget_all();
         assert!(matches!(paired.greeting(true), ToViewer::Refused { busy: false }));
-        assert!(host.status().is_none(), "the gate has no viewer");
-        host.as_viewer(viewer, |_| panic!("it still acts as the viewer"));
+        assert!(host.status(viewer).is_none(), "the gate has no viewer");
+        assert_eq!(host.as_viewer(viewer, |viewing| viewing.stop()), None);
         drop(paired);
 
         // The other order: the revoke comes first.
         assert_eq!(host.come_back(&secret, Some(HOME)).await, Err(Arrival::Unknown));
+    }
+
+    /// Someone who is quicker than the terminal uses each link while it is being printed.
+    #[test]
+    fn a_link_works_from_the_moment_it_is_shown() {
+        let mut app = app("link");
+        let (host, results) = (app.host.clone(), Arc::new(Mutex::new(Vec::new())));
+        app.on_link = Arc::new({
+            let results = results.clone();
+            move |link| {
+                let (_, token) = link.split_once('#').unwrap();
+                results.lock().unwrap().push(host.pair(token, "iPad", HOME).is_ok());
+            }
+        });
+        let paired = pair(&app);
+        app.host.forget_all();
+        app.show_link();
+        assert!(results.lock().unwrap().is_empty(), "the revoked viewer still has the seat");
+        drop(paired);
+        assert_eq!(*results.lock().unwrap(), [true]);
     }
 }

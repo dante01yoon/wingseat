@@ -198,11 +198,7 @@ async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
     let next_id = again.waiting_ask().await;
     assert_ne!(next_id, id);
 
-    // The link printed in between is no longer good for anything.
-    let stale = host.link().await;
-    let mut intruder = link.connect_properly().await;
-    assert_eq!(intruder.hello(json!({ "type": "pair", "token": stale.token })).await, None);
-    // Nor is a wrong secret, and the viewer who is here does not notice.
+    // A wrong secret is good for nothing, and the viewer who is here does not notice.
     for secret in ["", "A", &"A".repeat(43), &link.token] {
         let mut intruder = link.connect_properly().await;
         let refusal = intruder.hello(json!({ "type": "return", "secret": secret })).await.unwrap();
@@ -229,12 +225,15 @@ async fn a_secret_works_once() {
     let mut viewer = link.connect_properly().await;
     let first = viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
     drop(viewer);
-    host.link().await;
+    let stale = host.link().await;
     let (mut viewer, welcome) = Viewer::back(&link, &first).await;
     assert_eq!(welcome["type"], "welcome");
     assert_ne!(welcome["secret"], first);
     viewer.settle().await; // Its ping shows that it has the next one.
 
+    // Nor is the link from the gap good for anything now.
+    let mut intruder = link.connect_properly().await;
+    assert_eq!(intruder.hello(json!({ "type": "pair", "token": stale.token })).await, None);
     let (_, replayed) = Viewer::back(&link, &first).await;
     assert_eq!(replayed, json!({ "type": "refused", "busy": false }));
     viewer.settle().await;

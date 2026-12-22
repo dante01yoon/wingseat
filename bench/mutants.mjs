@@ -1,4 +1,4 @@
-// Breaks the gate in one way at a time and checks that the random test notices.
+// Breaks the gate, and then the checks on who may act, in one way at a time. A test must notice each.
 // Works on a copy in target/mutants. Run: node bench/mutants.mjs
 import { execFileSync, spawnSync } from "node:child_process";
 import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,8 +7,8 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("..", import.meta.url));
 const copy = `${root}target/mutants/`;
 
-/** What goes wrong, the correct code, the broken code. */
-const MUTANTS = [
+/** For the random test of the gate: what goes wrong, the correct code, the broken code. */
+const GATE = [
   ["an answer goes to the oldest call", "= asks.remove(&id)", "= { let _ = id; asks.pop_first().map(|(_, ask)| ask) }"],
   ["deny means allow", "ask.answer(if allow { Verdict::Allow } else { REFUSED })", "ask.answer(Verdict::Allow)"],
   ["a late allow counts", "pub fn decide(&mut self, id: AskId, allow: bool, now: Instant) {\n        self.expire(now);", "pub fn decide(&mut self, id: AskId, allow: bool, _: Instant) {"],
@@ -37,34 +37,63 @@ const MUTANTS = [
   ["without a viewer everything passes", "State::Unwatched { .. } => ask.answer(NO_VIEWER)", "State::Unwatched { .. } => ask.answer(Verdict::Pass)"],
 ];
 
+/** For the unit tests, in src/gate.rs: whose connection it is. */
+const VIEWER = [
+  ["any connection is the viewer", "State::Watched { .. }) && self.viewer == viewer", "State::Watched { .. }) && (viewer, true).1"],
+  ["a number is enough without a session", "matches!(self.state, State::Watched { .. }) && self.viewer == viewer", "self.viewer == viewer"],
+  ["the next viewer gets the old number", "self.viewer += 1;", ""],
+];
+
+/** The same, in src/host.rs. */
+const HOST = [
+  ["nobody checks who acts", "if !reins.gate.is_watched_by(viewer) {", "if false && !reins.gate.is_watched_by(viewer) {"],
+  ["input needs no turn", "\n            && self.reins.gate.is_humans_turn()", ""],
+  ["keys stay down", "control.release_all();", "let _ = control;"],
+  ["forgetting everyone leaves the viewer in charge", "forget(seat);\n            reins.gate.viewer_lost();", "forget(seat);\n            let _ = reins;"],
+  ["forgetting itself leaves the viewer in charge", "self.gate().viewer_lost();", ""],
+  ["a viewer that left stays in charge", "reins.gate.viewer_lost();\n            seat.stand_up", "let _ = reins;\n            seat.stand_up"],
+  ["a link is shown while the seat is taken", "(!seat.is_taken()).then(", "(seat.is_taken() || true).then("],
+  ["a taken seat costs a token", "if !seat.is_taken() && self", "if self"],
+];
+
+const RUNS = [
+  ["src/gate.rs", ["--test", "random"], GATE],
+  ["src/gate.rs", ["--lib"], VIEWER],
+  ["src/host.rs", ["--lib"], HOST],
+];
+
 const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" });
 rmSync(copy, { recursive: true, force: true });
 for (const file of files.trim().split("\n")) cpSync(root + file, copy + file);
 
-const gate = `${copy}src/gate.rs`;
-const original = readFileSync(gate, "utf8");
-for (const [name, correct] of MUTANTS)
-  if (original.split(correct).length !== 2) throw new Error(`"${name}" must match the gate exactly once`);
-
-const test = () =>
-  spawnSync("cargo", ["test", "--offline", "--test", "random"], {
+const test = (which) =>
+  spawnSync("cargo", ["test", "--offline", ...which], {
     cwd: copy,
     encoding: "utf8",
     env: { ...process.env, CARGO_TARGET_DIR: `${root}target` },
   });
 
-const clean = test();
-if (clean.status !== 0) throw new Error(`the test fails without a mutation\n${clean.stdout}${clean.stderr}`);
+for (const [file, , mutants] of RUNS)
+  for (const [name, correct] of mutants)
+    if (readFileSync(root + file, "utf8").split(correct).length !== 2)
+      throw new Error(`"${name}" must match ${file} exactly once`);
 
 let survivors = 0;
-for (const [name, correct, broken] of MUTANTS) {
-  writeFileSync(gate, original.replace(correct, () => broken));
-  const { status, stdout, stderr } = test();
-  if (stderr.includes("could not compile")) throw new Error(`"${name}" does not compile\n${stderr}`);
-  const seed = /WINGSEAT_SEED=\d+|seed \d+/.exec(stdout + stderr)?.[0];
-  if (status === 0) survivors++;
-  console.log(status === 0 ? `SURVIVED  ${name}` : `caught    ${name}  (${seed ?? "no seed"})`);
+for (const [file, which, mutants] of RUNS) {
+  const clean = test(which);
+  if (clean.status !== 0) throw new Error(`the test fails without a mutation\n${clean.stdout}${clean.stderr}`);
+  const original = readFileSync(copy + file, "utf8");
+  for (const [name, correct, broken] of mutants) {
+    writeFileSync(copy + file, original.replace(correct, () => broken));
+    const { status, stdout, stderr } = test(which);
+    if (stderr.includes("could not compile")) throw new Error(`"${name}" does not compile\n${stderr}`);
+    const by = /WINGSEAT_SEED=\d+|seed \d+/.exec(stdout + stderr)?.[0] ?? /^test (\S+) \.\.\. FAILED/m.exec(stdout)?.[1];
+    if (status === 0) survivors++;
+    console.log(status === 0 ? `SURVIVED  ${name}` : `caught    ${name}  (${by ?? "no seed"})`);
+  }
+  writeFileSync(copy + file, original);
 }
 rmSync(copy, { recursive: true, force: true });
-console.log(`${MUTANTS.length - survivors} of ${MUTANTS.length} caught`);
+const total = RUNS.flatMap(([, , mutants]) => mutants).length;
+console.log(`${total - survivors} of ${total} caught`);
 process.exit(survivors ? 1 : 0);

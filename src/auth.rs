@@ -50,9 +50,9 @@ impl Pairing {
         self.0.lock().unwrap().take_if(|token| token.is(presented)).is_some()
     }
 
-    /// Returns whether there was a link that nobody has used.
-    pub fn retire(&self) -> bool {
-        self.0.lock().unwrap().take().is_some()
+    /// Someone is watching, so nobody else needs a link.
+    pub fn retire(&self) {
+        *self.0.lock().unwrap() = None;
     }
 }
 
@@ -159,7 +159,9 @@ impl Seat {
                 if is_next(device) {
                     device.confirm();
                 }
-                device.next = Some(Token::random());
+                // The same one again if nobody has shown it yet. Two tabs may be taking turns, and the
+                // one that is left must not hold a secret that we have dropped.
+                device.next.get_or_insert_with(Token::random);
                 self.sit(id)
             }
             Some(sitting) if sitting == id => {
@@ -445,7 +447,7 @@ mod tests {
         assert_eq!(arrival, seated);
         let (arrival, second) = come_back(&first, false);
         assert_eq!(arrival, seated);
-        assert_eq!(come_back(&lost.unwrap(), false).0, Arrival::Unknown);
+        assert_eq!(lost, second);
         let second = second.unwrap();
         // It shows the new one, by using it or by a ping.
         let (arrival, third) = come_back(&second, false);
@@ -455,6 +457,24 @@ mod tests {
         assert_eq!(arrival, seated);
         assert_eq!(come_back(&second, false).0, Arrival::Unknown);
         assert_eq!(come_back(&fourth.unwrap(), false).0, seated);
+    }
+
+    /// The original tab came back and has not pinged yet when a copy replaces it, and dies.
+    #[test]
+    fn tabs_that_replace_each_other_quickly_do_not_lock_the_device_out() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        let (phone, copied) = paired(&mut seat, "iPhone", now);
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Seated(phone));
+        let original = seat.secret().unwrap();
+        for _ in 0..3 {
+            seat.stand_up(now);
+            assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Seated(phone));
+        }
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&original, Some(HOME), now), Arrival::Seated(phone));
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Unknown, "that spent the copy");
     }
 
     #[test]

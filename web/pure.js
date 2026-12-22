@@ -30,6 +30,10 @@ const RELOAD_NOTES = {
 /** What a reload does to this page, and why. @param {string} wayBack */
 export const reloadNote = (wayBack) => RELOAD_NOTES[wayBack] ?? RELOAD_NOTES.none;
 
+/** What to do if this tab was replaced by one that then died. @param {string} wayBack */
+export const replacedNote = (wayBack) =>
+  `This session continues in another tab. If it does not, ${wayBack === "tab" ? "reload this one" : "open the newest link printed on the Mac"}.`;
+
 const VENDORS = { claude: "Claude", codex: "Codex" };
 
 /** @param {{vendor: string, purpose: string, tool: string}} ask */
