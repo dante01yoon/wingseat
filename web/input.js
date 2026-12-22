@@ -13,6 +13,7 @@ export function forwardInput(video, isDriving, send) {
   // What we pressed on the Mac. Its release must always get through, wherever it happens.
   const held = new Set();
   const buttons = new Set();
+  let last;
 
   const locate = (where, { clientX: x, clientY: y }) =>
     where(video.getBoundingClientRect(), { width: video.videoWidth, height: video.videoHeight }, { x, y });
@@ -24,7 +25,9 @@ export function forwardInput(video, isDriving, send) {
         if (!isDriving()) return;
         event.preventDefault();
         const at = locate(screenPoint, event);
-        if (at) handler(event, at);
+        if (!at) return;
+        last = at;
+        handler(event, at);
       },
       { passive: false },
     );
@@ -51,7 +54,16 @@ export function forwardInput(video, isDriving, send) {
     down ? held.add(code) : held.delete(code);
     send({ kind: "key", code, down });
   };
-  const releaseAll = () => held.forEach((code) => key(code, false));
+  const releaseKeys = () => held.forEach((code) => key(code, false));
+  /** The browser will not tell us about releases any more, so they happen now, where the mouse was. */
+  const releaseAll = () => {
+    if (isDriving()) {
+      releaseKeys();
+      buttons.forEach((name) => send({ kind: "button", at: last, button: name, down: false, clicks: 1 }));
+    }
+    held.clear();
+    buttons.clear();
+  };
 
   const onKey = (down) => (event) => {
     // Keys typed on a focused button belong to that button. web/touch.js reads the text field.
@@ -60,9 +72,10 @@ export function forwardInput(video, isDriving, send) {
     event.preventDefault();
     key(event.code, down);
     // macOS browsers never report the release of a key let go while Command is down.
-    if (!down && event.key === "Meta") releaseAll();
+    if (!down && event.key === "Meta") releaseKeys();
   };
   addEventListener("keydown", onKey(true));
   addEventListener("keyup", onKey(false));
-  addEventListener("blur", () => (isDriving() ? releaseAll() : held.clear()));
+  addEventListener("blur", releaseAll);
+  addEventListener("pointercancel", releaseAll);
 }

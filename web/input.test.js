@@ -42,3 +42,20 @@ test("a held mouse button is released beside the picture, at its edge", () => {
   });
   assert.deepEqual(sent.map(({ down, at }) => [down, at]), [[true, [0.5, 0.5]], [false, [0.5, 0]]]);
 });
+
+for (const reason of ["blur", "pointercancel"]) {
+  test(`${reason} releases every key and button, once, where the mouse was`, () => {
+    const sent = record((raise) => {
+      raise("mousedown", { button: 0, detail: 2, clientX: 50, clientY: 50 });
+      raise("mousemove", { clientX: 25, clientY: 50 });
+      raise("keydown", { code: "KeyA", key: "a" });
+      raise(reason);
+      raise(reason);
+      raise("mouseup", { button: 0, detail: 2, clientX: 50, clientY: 50 });
+    });
+    assert.deepEqual(sent.slice(3), [
+      { kind: "key", code: "KeyA", down: false },
+      { kind: "button", at: [0.25, 0.5], button: "left", down: false, clicks: 1 },
+    ]);
+  });
+}
