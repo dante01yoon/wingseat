@@ -19,7 +19,7 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 `Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 11 ways to break the check on who may act, for the unit tests.
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 16 ways to break the checks on who may act and see, for the unit tests.
 
 ## Why a PreToolUse command hook
 
@@ -88,11 +88,13 @@ The seat and the gate have a lock each, always taken in that order. The mouse an
 
 The gate numbers its viewers. A connection can do something only through `Host::as_viewer`, which takes both locks, checks the number, and lends out the actions: decide, take over, hand back, input, stop, forget. The gate and the input are private to `src/host.rs`, so a message handler that skips the check does not compile. When the human's turn ends for any reason, all keys and buttons are let go under the same lock, before a next viewer can press one.
 
+Two things cannot wait for the locks. A long paste holds them itself, and the video should not contend for them. Both read `Host::present` instead, an atomic that names the viewer. Ctrl-\ first writes there that a revocation is under way, and only then takes the locks. A paste reads it before every keystroke, and the video before every packet. So Ctrl-\ waits for one keystroke at most, a press and its release, plus letting go of what is held.
+
 A replaced tab does not try again by itself. Two live tabs would then take the seat from each other forever. It keeps its secret and asks for a reload, or for a new link where a reload would not work.
 
 A secret is replaced each time it is used, with one step in between. The host keeps the old one until the first ping after the new one was sent, because the page stores the new one before it pings. Without that step, a phone that loses its network at the wrong moment would need a new link. Until that ping, the old secret always leads to the same new one. Tabs that replace each other quickly then all hold a secret that still works, whichever of them is left.
 
-The Mac prints a link only when the seat is free. After Ctrl-\ that is once the old connection has ended, so the link works from the moment it is visible.
+The Mac prints a link only when the seat is free. After Ctrl-\ that is once the old connection has ended, so the link normally works from the moment it is visible. The exception is a known device that comes back between the moment the link is made and the moment it is printed. It takes the seat, and the link on the screen is already void. The next one is printed when that device leaves.
 
 Ctrl-\ is the signal for taking back all devices because it needs no reading from the terminal, which would suspend a host in the background, and no command on the agent's socket.
 

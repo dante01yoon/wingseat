@@ -66,13 +66,15 @@ impl Session {
     }
 
     /// Streams until the picture is lost, and says why. Dropping the future stops the capture.
-    pub async fn run(mut self) -> Result<Infallible> {
+    /// Nothing leaves this Mac any more once `is_allowed` says no.
+    pub async fn run(mut self, is_allowed: impl Fn() -> bool) -> Result<Infallible> {
         let mut packet = vec![0; 2000];
         loop {
             // str0m requires a full drain after every single mutation.
             let deadline = loop {
                 match self.rtc.poll_output()? {
                     Output::Timeout(at) => break at,
+                    Output::Transmit(_) if !is_allowed() => bail!("the viewer was forgotten"),
                     Output::Transmit(t) => drop(self.socket.send_to(&t.contents, t.destination).await?),
                     Output::Event(event) => self.handle(event)?,
                 }
@@ -126,5 +128,105 @@ impl Session {
         let no_buffering = MediaTime::ZERO;
         writer.playout_delay(no_buffering, no_buffering).write(pt, Instant::now(), rtp_time, frame.data)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::Host;
+    use crate::media::HostTime;
+    use std::net::Ipv4Addr;
+    use std::time::Duration;
+    use str0m::media::{Direction, MediaKind};
+    use tokio::time::timeout;
+
+    const HOME: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    /// A browser, as far as the video is concerned.
+    struct Browser {
+        rtc: Rtc,
+        socket: UdpSocket,
+    }
+
+    impl Browser {
+        /// The RTP time of the next frame.
+        async fn frame(&mut self) -> u32 {
+            let mut packet = vec![0; 2000];
+            loop {
+                let deadline = loop {
+                    match self.rtc.poll_output().unwrap() {
+                        Output::Timeout(at) => break at,
+                        Output::Transmit(t) => {
+                            // The other end may be gone.
+                            let _ = self.socket.send_to(&t.contents, t.destination).await;
+                        }
+                        Output::Event(Event::MediaData(frame)) => return frame.time.numer() as u32,
+                        Output::Event(_) => {}
+                    }
+                };
+                tokio::select! {
+                    received = self.socket.recv_from(&mut packet) => {
+                        let Ok((len, source)) = received else { continue };
+                        let Ok(contents) = packet[..len].try_into() else { continue };
+                        let destination = self.socket.local_addr().unwrap();
+                        let receive = Receive { proto: Protocol::Udp, source, destination, contents };
+                        self.rtc.handle_input(Input::Receive(Instant::now(), receive)).unwrap();
+                    }
+                    _ = tokio::time::sleep_until(deadline.into()) => {
+                        self.rtc.handle_input(Input::Timeout(Instant::now())).unwrap();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Nobody here ends the video, as when the WebSocket's task is stuck.
+    #[tokio::test]
+    async fn a_frame_captured_after_the_revoke_is_not_sent() {
+        let socket = UdpSocket::bind((HOME, 0)).await.unwrap();
+        let mut config = RtcConfig::new()
+            .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
+            .clear_codecs();
+        config.codec_config().add_h264(108.into(), Some(109.into()), true, H264_CONSTRAINED_BASELINE);
+        let mut rtc = config.build(Instant::now());
+        rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap());
+        let mut sdp = rtc.sdp_api();
+        sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
+        let (offer, pending) = sdp.apply().unwrap();
+        let (answer, mut session) =
+            Session::accept(&offer.to_sdp_string(), HOME, Source::TestPattern).await.unwrap();
+        let answer = str0m::change::SdpAnswer::from_sdp_string(&answer).unwrap();
+        rtc.sdp_api().accept_answer(pending, answer).unwrap();
+        let mut browser = Browser { rtc, socket };
+
+        // Frames from here instead of the encoder, which needs hardware that CI may not have.
+        let (camera, frames) = mpsc::channel(MAX_WAITING_FRAMES);
+        session.frames = frames;
+        tokio::spawn(async move {
+            let data = [&[0, 0, 0, 1, 0x65][..], &[7; 5000]].concat();
+            loop {
+                let _ = camera.try_send(EncodedFrame { captured_at: HostTime::now(), data: data.clone() });
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+
+        let host = Arc::new(Host::for_test("video", None));
+        let viewer = host.pair(&host.new_token().unwrap(), "iPhone", HOME).unwrap();
+        let video = tokio::spawn(crate::viewer::stream(&host, viewer, session));
+        for _ in 0..3 {
+            timeout(Duration::from_secs(10), browser.frame()).await.expect("the video runs");
+        }
+
+        host.forget_all();
+        let revoked_at = (HostTime::now().0 * 9 / 100) as u32;
+        let watch = async {
+            loop {
+                let late = browser.frame().await.wrapping_sub(revoked_at) as i32;
+                assert!(late <= 0, "a frame from {} ms after the revoke", late / 90);
+            }
+        };
+        assert!(timeout(Duration::from_millis(500), watch).await.is_err());
+        assert!(video.is_finished(), "and the capture has ended");
     }
 }

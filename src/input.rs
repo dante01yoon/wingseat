@@ -11,7 +11,8 @@ use crate::media::main_display_bounds;
 
 /// Where input goes. The tests use a recorder, so they never touch the real mouse.
 pub trait InputSink: Send {
-    fn send(&mut self, event: InputEvent);
+    /// Long text is dropped from the keystroke on at which `is_allowed` says no.
+    fn send(&mut self, event: InputEvent, is_allowed: &dyn Fn() -> bool);
     /// Lets go of everything still held down, so a dropped connection cannot leave a key stuck.
     fn release_all(&mut self);
 }
@@ -121,7 +122,7 @@ impl Injector {
         Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)), main_display_bounds)
     }
 
-    fn new(post: impl FnMut(&CGEvent) + Send + 'static, display: fn() -> CGRect) -> Self {
+    pub(crate) fn new(post: impl FnMut(&CGEvent) + Send + 'static, display: fn() -> CGRect) -> Self {
         let at = CGPoint::ZERO;
         Self { post: Box::new(post), display, buttons: BTreeSet::new(), keys: BTreeSet::new(), at }
     }
@@ -156,20 +157,29 @@ impl Injector {
     }
 
     /// Types text as it is, whatever layout or input method the Mac uses.
-    fn text(&mut self, text: &str) {
+    fn text(&mut self, text: &str, is_allowed: &dyn Fn() -> bool) {
         for (index, line) in text.replace("\r\n", "\n").split(['\n', '\r']).enumerate() {
             if index > 0 {
+                if !is_allowed() {
+                    return;
+                }
                 self.key(RETURN, true);
                 self.key(RETURN, false);
             }
             let mut piece = Vec::new();
             for character in line.chars() {
                 if piece.len() + character.len_utf16() > TEXT_PER_EVENT {
+                    if !is_allowed() {
+                        return;
+                    }
                     self.type_piece(&std::mem::take(&mut piece));
                 }
                 piece.extend_from_slice(character.encode_utf16(&mut [0; 2]));
             }
             if !piece.is_empty() {
+                if !is_allowed() {
+                    return;
+                }
                 self.type_piece(&piece);
             }
         }
@@ -197,7 +207,7 @@ impl Injector {
 }
 
 impl InputSink for Injector {
-    fn send(&mut self, event: InputEvent) {
+    fn send(&mut self, event: InputEvent, is_allowed: &dyn Fn() -> bool) {
         if let InputEvent::Move { at } | InputEvent::Button { at, .. } | InputEvent::Scroll { at, .. } = event
         {
             self.at = at.on((self.display)());
@@ -224,7 +234,7 @@ impl InputSink for Injector {
                     self.key(key, down);
                 }
             }
-            InputEvent::Text { text } => self.text(&text),
+            InputEvent::Text { text } => self.text(&text, is_allowed),
         }
     }
 
@@ -296,7 +306,7 @@ mod tests {
         };
         let mut injector = Injector::new(record, || display(0.0, 0.0, 1512.0, 982.0));
         for message in script {
-            injector.send(serde_json::from_str(message).unwrap());
+            injector.send(serde_json::from_str(message).unwrap(), &|| true);
         }
         injector.release_all();
         drop(injector);
@@ -345,6 +355,43 @@ mod tests {
         assert_eq!(typed("a\r\nb"), ["10 text=a", "10 key=36 shift=false", "10 text=b"]);
         let nineteen = "x".repeat(19);
         assert_eq!(typed(&format!("{nineteen}👋")), [format!("10 text={nineteen}"), "10 text=👋".into()]);
+    }
+
+    #[test]
+    fn text_stops_at_the_keystroke_that_is_not_allowed() {
+        // Two pieces, Return, a piece, Return, a piece. Each is a press and a release.
+        let text = format!("{}\nb\nc", "a".repeat(30));
+        for allowed in 0..8usize {
+            let (tx, posted) = std::sync::mpsc::channel();
+            let mut injector =
+                Injector::new(move |_| tx.send(()).unwrap(), || display(0.0, 0.0, 1512.0, 982.0));
+            let left = std::cell::Cell::new(allowed);
+            let is_allowed = || left.replace(left.get().saturating_sub(1)) > 0;
+            injector.send(InputEvent::Text { text: text.clone() }, &is_allowed);
+            assert_eq!(posted.try_iter().count(), 2 * allowed.min(6));
+        }
+    }
+
+    /// A measurement, not a check. This process is the target, and it reads no events.
+    /// Run: cargo test --release --lib longest_paste -- --ignored --nocapture
+    #[test]
+    #[ignore = "posts real events, to this process only"]
+    fn longest_paste() {
+        let posts = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = posts.clone();
+        let this = std::process::id() as i32;
+        let to_this = move |event: &CGEvent| {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            CGEvent::post_to_pid(this, Some(event));
+        };
+        let mut injector = Injector::new(to_this, || display(0.0, 0.0, 1512.0, 982.0));
+        // In JSON a line break takes two bytes, so three bytes of a message make four events.
+        for (name, text) in [("one line", "x".repeat(65_000)), ("short lines", "x\n".repeat(21_800))] {
+            posts.store(0, std::sync::atomic::Ordering::Relaxed);
+            let start = std::time::Instant::now();
+            injector.send(InputEvent::Text { text }, &|| true);
+            println!("{name}: {posts:?} events in {:?}", start.elapsed());
+        }
     }
 
     #[test]

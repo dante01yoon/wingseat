@@ -3,6 +3,7 @@
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -35,8 +36,16 @@ pub struct Config {
     pub control: Option<Box<dyn InputSink>>,
 }
 
+/// Values of [`Host::present`] that name nobody. Viewers are numbered from 1.
+const NOBODY: ViewerId = 0;
+const REVOKING: ViewerId = ViewerId::MAX;
+
 pub struct Host {
     reins: Mutex<Reins>,
+    /// The viewer, for work that must notice a revocation without a lock: a long paste, which holds
+    /// the locks itself, and the video. Set under the locks, except that a revocation first writes
+    /// `REVOKING` and then waits for them.
+    present: AtomicU64,
     /// Bumped whenever the gate may have changed. Readers take a fresh snapshot.
     changes: watch::Sender<u64>,
     stopped: watch::Sender<bool>,
@@ -60,6 +69,7 @@ struct Reins {
 /// revoking needs. Nothing here may wait.
 pub(crate) struct Viewing<'a> {
     host: &'a Host,
+    viewer: ViewerId,
     seat: &'a mut Seat,
     reins: &'a mut Reins,
     has_changed: bool,
@@ -89,7 +99,7 @@ impl Viewing<'_> {
         if let Some(control) = &mut self.reins.control
             && self.reins.gate.is_humans_turn()
         {
-            control.send(event);
+            control.send(event, &|| self.host.is_present(self.viewer));
         }
     }
 
@@ -112,7 +122,7 @@ impl Viewing<'_> {
     pub(crate) fn forget(&mut self, device: DeviceId) -> bool {
         self.seat.forget(device);
         if self.seat.is_revoked() {
-            self.gate().viewer_lost();
+            self.host.lose_viewer(self.reins);
         }
         self.has_changed = true;
         !self.seat.is_revoked()
@@ -160,6 +170,7 @@ impl Host {
             stopped: watch::Sender::new(false),
             launchers: watch::Sender::default(),
             can_control: control.is_some(),
+            present: AtomicU64::new(NOBODY),
             reins: Mutex::new(Reins { gate: Gate::new(patience), control }),
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
@@ -238,7 +249,7 @@ impl Host {
                 if !reins.gate.is_watched_by(viewer) {
                     return false;
                 }
-                let mut viewing = Viewing { host: self, seat, reins, has_changed: false };
+                let mut viewing = Viewing { host: self, viewer, seat, reins, has_changed: false };
                 result = Some(act(&mut viewing));
                 viewing.has_changed
             })
@@ -280,7 +291,10 @@ impl Host {
         self.seat_and_reins(|seat, reins| match sit(seat) {
             Arrival::Seated(_) => {
                 self.pairing.retire();
-                Ok(reins.gate.viewer_paired())
+                let viewer = reins.gate.viewer_paired();
+                // While a revocation waits for the locks, it is about this viewer too.
+                let _ = self.present.compare_exchange(NOBODY, viewer, Ordering::SeqCst, Ordering::SeqCst);
+                Ok(viewer)
             }
             refusal => Err(refusal),
         })
@@ -310,7 +324,10 @@ impl Host {
     /// Forgets every device and voids the unused link. Once it returns, nothing that a viewer allowed
     /// before can pass the gate's last check, no connection from before has any effect, and a device
     /// that was just coming back is not the viewer.
+    ///
+    /// Someone may be holding the locks for a long paste. The rest of it is dropped.
     pub(crate) fn forget_all(&self) {
+        self.present.store(REVOKING, Ordering::SeqCst);
         self.revoke(|seat| {
             seat.forget_all();
             self.pairing.retire();
@@ -320,14 +337,25 @@ impl Host {
     fn revoke(&self, forget: impl FnOnce(&mut Seat)) {
         self.seat_and_reins(|seat, reins| {
             forget(seat);
-            reins.gate.viewer_lost();
+            self.lose_viewer(reins);
         });
+    }
+
+    fn lose_viewer(&self, reins: &mut Reins) {
+        reins.gate.viewer_lost();
+        self.present.store(NOBODY, Ordering::SeqCst);
+    }
+
+    /// Whether this is still the viewer, without a lock. For a yes that has to last, use
+    /// [`as_viewer`](Self::as_viewer).
+    pub(crate) fn is_present(&self, viewer: ViewerId) -> bool {
+        self.present.load(Ordering::SeqCst) == viewer
     }
 
     /// Frees the seat. Only for the connection that has it, once.
     pub(crate) fn leave(&self) {
         self.seat_and_reins(|seat, reins| {
-            reins.gate.viewer_lost();
+            self.lose_viewer(reins);
             seat.stand_up(Instant::now());
         });
     }
@@ -400,6 +428,9 @@ impl Host {
 mod tests {
     use super::*;
     use crate::gate::{Purpose, Vendor};
+    use crate::input::Injector;
+    use objc2_core_foundation::CGRect;
+    use objc2_core_graphics::{CGEvent, CGEventField};
     use std::sync::OnceLock;
 
     const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
@@ -429,7 +460,7 @@ mod tests {
     }
 
     impl InputSink for Unlucky {
-        fn send(&mut self, _: InputEvent) {
+        fn send(&mut self, _: InputEvent, _: &dyn Fn() -> bool) {
             let host = self.host.get().unwrap();
             let is_open = host.reins.try_lock().is_ok();
             if is_open {
@@ -469,6 +500,70 @@ mod tests {
         assert_eq!(mac.seen(), ["release"], "no key stays down");
         assert_eq!(host.as_viewer(viewer, KEY), None);
         assert!(mac.seen().is_empty());
+    }
+
+    /// Ctrl-\ comes from another thread at the fifth event of a paste of 2,000.
+    #[test]
+    fn a_long_paste_does_not_hold_up_the_revoke() {
+        let shared = Arc::new(OnceLock::<Arc<Host>>::new());
+        let (tx, typed) = std::sync::mpsc::channel();
+        let (revoking, revoked) = std::sync::mpsc::channel();
+        let (mac, mut count) = (shared.clone(), 0);
+        let post = move |event: &CGEvent| {
+            let key = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
+            tx.send((key, CGEvent::r#type(Some(event)))).unwrap();
+            count += 1;
+            if count == 5 {
+                let host = mac.get().unwrap().clone();
+                let revoke = std::thread::spawn({
+                    let host = host.clone();
+                    move || host.forget_all()
+                });
+                // The signal comes at once, or not before the paste has ended.
+                let limit = Instant::now() + Duration::from_secs(2);
+                while host.is_present(1) && Instant::now() < limit {
+                    std::thread::yield_now();
+                }
+                assert!(!revoke.is_finished(), "the locks are held here");
+                revoking.send(revoke).unwrap();
+            }
+        };
+        let sink = Injector::new(post, || CGRect::ZERO);
+        let host = Arc::new(Host::for_test("paste", Some(Box::new(sink))));
+        assert!(shared.set(host.clone()).is_ok());
+        let viewer = pair(&host);
+        assert_eq!(viewer, 1);
+        host.as_viewer(viewer, |viewing| {
+            viewing.take_over();
+            viewing.input(InputEvent::Key { code: "ShiftLeft".into(), down: true });
+            viewing.input(InputEvent::Text { text: "x".repeat(20_000) });
+        });
+        revoked.recv().unwrap().join().unwrap();
+        let events: Vec<_> = typed.try_iter().collect();
+        assert_eq!(events.len(), 6, "Shift, two pieces, and Shift let go");
+        const SHIFT: i64 = 56;
+        assert_eq!((events[0].0, events[5].0), (SHIFT, SHIFT));
+        assert!(host.as_viewer(viewer, |_| ()).is_none());
+
+        host.leave();
+        let next = pair(&host);
+        host.as_viewer(next, KEY);
+        assert_eq!(typed.try_iter().count(), 2, "the next viewer can type");
+    }
+
+    #[test]
+    fn whoever_sits_down_during_a_revoke_is_not_present() {
+        let host = Host::for_test("present", None);
+        host.present.store(REVOKING, Ordering::SeqCst);
+        let early = pair(&host);
+        assert!(!host.is_present(early));
+        host.forget_all();
+        host.leave();
+        let next = pair(&host);
+        assert!(host.is_present(next) && !host.is_present(early));
+        let (device, _) = host.seated().unwrap();
+        host.as_viewer(next, |viewing| viewing.forget(device));
+        assert!(!host.is_present(next));
     }
 
     #[test]

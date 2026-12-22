@@ -1,5 +1,6 @@
 //! The human's side: serves the page and speaks to the one paired browser over a WebSocket.
 
+use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
@@ -372,7 +373,9 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                         let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
                             Ok((answer, session)) => {
                                 // That took a moment, and the picture is for the viewer only.
-                                if host.as_viewer(viewer, |_| drop(video.spawn(session.run()))).is_none() {
+                                if host
+                                    .as_viewer(viewer, |_| drop(video.spawn(stream(&paired.app.host, viewer, session))))
+                                    .is_none() {
                                     continue;
                                 }
                                 ToViewer::Answer { sdp: answer }
@@ -397,15 +400,17 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                     }
                     FromViewer::Stop => drop(host.as_viewer(viewer, |viewing| viewing.stop())),
                     FromViewer::Session => {
+                        let actions = host.log.recent();
                         if let Some(devices) = host.as_viewer(viewer, |viewing| viewing.devices()) {
-                            send(socket, &session(host, devices)).await?;
+                            send(socket, &ToViewer::Session { devices, actions }).await?;
                         }
                     }
                     // If it was this very device, `attend` ends the connection.
                     FromViewer::Forget { device } => {
+                        let actions = host.log.recent();
                         let left = |viewing: &mut Viewing| viewing.forget(device).then(|| viewing.devices());
                         if let Some(devices) = host.as_viewer(viewer, left).flatten() {
-                            send(socket, &session(host, devices)).await?;
+                            send(socket, &ToViewer::Session { devices, actions }).await?;
                         }
                     }
                 }
@@ -427,8 +432,14 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
     }
 }
 
-fn session(host: &Host, devices: Vec<DeviceStatus>) -> ToViewer {
-    ToViewer::Session { devices, actions: host.log.recent() }
+/// The video for this viewer, and only for as long as it is the viewer.
+pub(crate) fn stream(
+    host: &Arc<Host>,
+    viewer: ViewerId,
+    session: Session,
+) -> impl Future<Output = Result<Infallible>> + Send + 'static {
+    let host = host.clone();
+    session.run(move || host.is_present(viewer))
 }
 
 fn parse(message: Message) -> Result<FromViewer> {

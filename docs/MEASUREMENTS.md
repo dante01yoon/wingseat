@@ -60,6 +60,8 @@ Neither covers a mobile network or a real phone. The time the agent itself takes
 
 `bench/input.mjs` drives the page and watches a window of its own on the Mac's 1920x1080 display. In the one run so far, the cursor landed 1.4 points from its target. A double click, a drag, a scroll, a letter, a shifted digit, and "안녕 👋" sent as on-screen keyboard text all arrived. We did not try other keyboard layouts or a Korean input method.
 
+One message from the page can hold 64 KB. Typing that much took 0.21 seconds as a single line (6,500 events) and 2.3 seconds as lines of one letter (87,200 events), which is the worst case. That is one run of `cargo test --release --lib longest_paste -- --ignored --nocapture`. It posts to its own process, not to the front window, which may take a different time.
+
 ## Random sessions
 
 `cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in a few seconds. They make 98,474 simulated calls: 1,963 ended in a simulated delivery, 80,178 were refused, and the rest were withdrawn, routine or unfinished. The test found no delivery without a simulated Allow for that very call. A crash is the gate being dropped. These trials cover the gate, not the processes around it: no agent, hook or tool runs. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.

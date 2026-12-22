@@ -49,17 +49,25 @@ const HOST = [
   ["nobody checks who acts", "if !reins.gate.is_watched_by(viewer) {", "if false && !reins.gate.is_watched_by(viewer) {"],
   ["input needs no turn", "\n            && self.reins.gate.is_humans_turn()", ""],
   ["keys stay down", "control.release_all();", "let _ = control;"],
-  ["forgetting everyone leaves the viewer in charge", "forget(seat);\n            reins.gate.viewer_lost();", "forget(seat);\n            let _ = reins;"],
-  ["forgetting itself leaves the viewer in charge", "self.gate().viewer_lost();", ""],
-  ["a viewer that left stays in charge", "reins.gate.viewer_lost();\n            seat.stand_up", "let _ = reins;\n            seat.stand_up"],
+  ["forgetting everyone leaves the viewer in charge", "forget(seat);\n            self.lose_viewer(reins);", "forget(seat);\n            let _ = reins;"],
+  ["forgetting itself leaves the viewer in charge", "self.host.lose_viewer(self.reins);", ""],
+  ["a viewer that left stays in charge", "self.lose_viewer(reins);\n            seat.stand_up", "let _ = reins;\n            seat.stand_up"],
   ["a link is shown while the seat is taken", "(!seat.is_taken()).then(", "(seat.is_taken() || true).then("],
   ["a taken seat costs a token", "if !seat.is_taken() && self", "if self"],
+  ["a revoke waits for the paste", "self.present.store(REVOKING, Ordering::SeqCst);", ""],
+  ["a paste does not notice the revoke", "&|| self.host.is_present(self.viewer)", "&|| true"],
+  ["a lost viewer stays present", "self.present.store(NOBODY, Ordering::SeqCst);", ""],
+  ["a newcomer hides the revoke", "let _ = self.present.compare_exchange(NOBODY, viewer, Ordering::SeqCst, Ordering::SeqCst);", "self.present.store(viewer, Ordering::SeqCst);"],
 ];
+
+/** The same, in src/media/session.rs. */
+const VIDEO = [["the video outlives the viewer", "Output::Transmit(_) if !is_allowed()", "Output::Transmit(_) if false && !is_allowed()"]];
 
 const RUNS = [
   ["src/gate.rs", ["--test", "random"], GATE],
   ["src/gate.rs", ["--lib"], VIEWER],
   ["src/host.rs", ["--lib"], HOST],
+  ["src/media/session.rs", ["--lib"], VIDEO],
 ];
 
 const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" });

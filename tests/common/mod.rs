@@ -30,7 +30,7 @@ const SOON: Duration = Duration::from_secs(5);
 pub struct Recorder(pub Arc<Mutex<Vec<String>>>);
 
 impl InputSink for Recorder {
-    fn send(&mut self, event: InputEvent) {
+    fn send(&mut self, event: InputEvent, _: &dyn Fn() -> bool) {
         self.0.lock().unwrap().push(format!("{event:?}"));
     }
     fn release_all(&mut self) {
