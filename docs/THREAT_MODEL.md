@@ -37,6 +37,8 @@ Hooks that an administrator's managed policy adds are the exception for Claude C
 | Too much blocks | At most 32 requests and 1 MB wait at a time, over 64 connections. The rest is denied | `more_than_a_human_can_be_asked_is_denied`, `too_many_agent_connections_are_hung_up_on` |
 | The agent cannot approve over our channels | The agent's Unix socket has no message for it, and no endpoint returns the credential | `the_agent_cannot_obtain_the_credential_or_approve` |
 | Other sites cannot connect | The host checks `Host` on every request and `Origin` on the WebSocket | `foreign_origins_and_hosts_are_refused` |
+| A way back can be spent, revoked and outlived | A secret works once. The Mac can take back all of them. A host that starts again knows none, and a device is forgotten 12 hours after it left | `a_secret_works_once`, `the_mac_takes_back_every_device`, `a_restarted_host_knows_no_device`, `a_device_expires_everywhere_but_not_while_it_watches`, `a_secret_from_a_foreign_origin_does_not_count` |
+| A secret is stored only on another tailnet device | The host says so before the page speaks. Otherwise the page deletes what it has | `web/connection.test.js`, `bench/reload.mjs` |
 | Input is off by default | It needs `--control` at the Mac and the turn in the browser | `input_needs_the_grant_at_the_mac_and_the_turn_in_the_browser` |
 
 The pairing link carries a 256-bit random token that works once, compared in constant time. The host keeps it in memory and prints it to its terminal. A link stops working as soon as someone is watching.

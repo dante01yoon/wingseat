@@ -16,7 +16,7 @@ The window on the Air is four 15 second runs in two sessions, 2,417 frames toget
 
 **The Chrome window on the Air is the row that counts for the LAN.** The Air is an M1 with its built-in display, on macOS 26.5.1. It ran Chrome 159 with a temporary profile, and the window was in front. The page drew at 44 to 49 Hz and dropped 145 to 181 frames in each run of the first session. A run counts only if the window stayed in view and the screen was unlocked. One more was discarded because something covered the window, so the second session has a single run. Compare the same Mac at 38 ms: most of the difference arises on the Air or on the way there, and we did not find out where.
 
-**The headless rows flattered us.** Without a window, Chrome skips the work of showing the picture, so their median is less than half. We keep them as a warning. They drew at only 26 to 33 Hz. The test pattern skips ScreenCaptureKit, and a real screen was not measured on the Air. Neither was a real iPhone.
+**The headless rows flattered us.** Their median is less than half, probably because Chrome without a window skips the work of showing the picture. We keep them as a warning. They drew at only 26 to 33 Hz. The test pattern skips ScreenCaptureKit, and a real screen was not measured on the Air. Neither was a real iPhone.
 
 ### Method
 
