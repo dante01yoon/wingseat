@@ -1,0 +1,11 @@
+# Launch plan
+- Lead with approval and takeover, not "remote desktop".
+- 20-30 s demo, phone and Mac in one frame: agent stops, phone shows it, approve, take over. Label any cut or speed-up.
+- Signed and notarized build, no account, one-command install.
+- README top: where screen data goes, permissions, Stop, what the approval gate does not cover.
+- Unique name; check GitHub, search, domain.
+- 5-10 outside testers before launch.
+- Day 0: X video, Show HN with reasons and limits, half a day for replies. Day 0-1: tip curators and YouTubers individually, ruanyf/weekly, Korean and Japanese communities.
+- Week 1: daily fixes, published PR policy. Week 2: reproducible latency numbers.
+- Keep a comparison post ready for the next big related announcement.
+- Goals: install success rate and 7-day reuse, not stars. Never buy stars.

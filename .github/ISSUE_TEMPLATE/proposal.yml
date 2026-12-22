@@ -1,0 +1,19 @@
+name: Proposal
+description: Something Wingseat should do
+labels: [proposal]
+body:
+  - type: textarea
+    id: problem
+    attributes: { label: "What are you trying to do, and what stops you today?" }
+    validations: { required: true }
+  - type: textarea
+    id: safety
+    attributes: { label: "Could this let an agent act without a person noticing?" }
+    validations: { required: true }
+  - type: checkboxes
+    id: human
+    attributes:
+      label: Policy
+      options:
+        - label: I wrote this myself.
+          required: true

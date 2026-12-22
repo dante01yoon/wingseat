@@ -1,0 +1,21 @@
+name: PR policy
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+jobs:
+  policy:
+    if: github.event.pull_request.user.type != 'Bot' && github.event.pull_request.author_association != 'OWNER'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: The author confirms the contribution policy
+        env:
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          for line in "I wrote this myself" "I can explain every line" "code from AGPL or GPL"; do
+            grep -iF -- "$line" <<<"$BODY" | grep -qiE '^\s*- \[x\]' || {
+              echo "::error::Please confirm in the pull request description: $line. See CONTRIBUTING.md."
+              exit 1
+            }
+          done
