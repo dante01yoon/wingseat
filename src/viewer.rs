@@ -150,7 +150,9 @@ impl Drop for Paired {
         let host = &self.0.host;
         host.gate(|gate| gate.viewer_lost());
         release_input(host);
-        self.0.show_link();
+        if !host.is_stopped() {
+            self.0.show_link();
+        }
     }
 }
 
@@ -168,10 +170,15 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                 match parse(message)? {
                     FromViewer::Pair { .. } => anyhow::bail!("already paired"),
                     FromViewer::Offer { sdp } => {
-                        let (answer, session) = Session::accept(&sdp, host.authority.ip(), host.source).await?;
                         video.shutdown().await;
-                        video.spawn(session.run());
-                        send(socket, &ToViewer::Answer { sdp: answer }).await?;
+                        let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
+                            Ok((answer, session)) => {
+                                video.spawn(session.run());
+                                ToViewer::Answer { sdp: answer }
+                            }
+                            Err(error) => ToViewer::VideoFailed { reason: format!("{error:#}") },
+                        };
+                        send(socket, &reply).await?;
                     }
                     FromViewer::Ping { sent } => {
                         send(socket, &ToViewer::Pong { sent, host_us: HostTime::now().0 }).await?;
@@ -194,9 +201,8 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                 }
             }
             Some(ended) = video.join_next() => {
-                if let Err(error) = ended? {
-                    send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}") }).await?;
-                }
+                let Err(error) = ended?;
+                send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}") }).await?;
             }
             _ = host.stopped() => return send(socket, &ToViewer::Stopped).await,
             _ = sleep_until(silent_at) => anyhow::bail!("no sign of life"),

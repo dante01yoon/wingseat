@@ -9,9 +9,17 @@ export class ScreenVideo {
   #element;
   #clock = new Clock();
 
-  /** @param {HTMLVideoElement} element */
-  constructor(element) {
+  /**
+   * @param {HTMLVideoElement} element
+   * @param {(isLive: boolean) => void} onLiveChange a frozen picture looks just like a still screen
+   */
+  constructor(element, onLiveChange) {
     this.#element = element;
+    this.#peer.onconnectionstatechange = () => {
+      const state = this.#peer.connectionState;
+      if (state === "connected") onLiveChange(true);
+      if (state === "disconnected" || state === "failed") onLiveChange(false);
+    };
     const { receiver } = this.#peer.addTransceiver("video", { direction: "recvonly" });
     // Show frames as they arrive. Smoothness matters less than being current.
     receiver.jitterBufferTarget = 0;

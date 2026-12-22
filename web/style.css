@@ -31,7 +31,7 @@ header {
   border-bottom: 1px solid var(--line);
 }
 #state { font-weight: 600; margin-right: auto; }
-#latency { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#latency { color: var(--muted); font-variant-numeric: tabular-nums; }
 
 main { display: flex; flex: 1; min-height: 0; }
 
@@ -43,8 +43,9 @@ main { display: flex; flex: 1; min-height: 0; }
   object-fit: contain;
   background: #000;
 }
+#screen.lost { opacity: 0.25; }
 body.human #screen { outline: 2px solid var(--human); outline-offset: -2px; }
-body.driving #screen { cursor: none; touch-action: none; }
+body.driving #screen { cursor: none; }
 
 #asks { overflow-y: auto; width: min(400px, 40vw); padding: 12px; border-left: 1px solid var(--line); }
 #asks:empty { display: none; }

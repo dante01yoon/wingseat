@@ -62,7 +62,7 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
                     "--control needs System Settings > Privacy & Security > Accessibility \
                      for the app you start Wingseat from"
                 );
-                control = Some(Box::new(Injector::default()));
+                control = Some(Box::new(Injector::system()));
             }
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }

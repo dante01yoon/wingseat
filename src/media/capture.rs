@@ -149,6 +149,7 @@ define_class!(
         #[unsafe(method(stream:didStopWithError:))]
         fn did_stop(&self, _: &SCStream, error: &NSError) {
             eprintln!("screen capture stopped: {}", error.localizedDescription());
+            self.ivars().finish();
         }
     }
 );

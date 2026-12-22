@@ -98,15 +98,26 @@ impl Button {
     }
 }
 
-/// Posts events to the whole session. Needs the Accessibility permission.
-#[derive(Default)]
+/// Turns viewer input into Quartz events. Posting them needs the Accessibility permission.
 pub struct Injector {
+    post: Box<dyn FnMut(&CGEvent) + Send>,
+    display: fn() -> CGRect,
     buttons: BTreeSet<Button>,
     keys: BTreeSet<u16>,
     at: CGPoint,
 }
 
 impl Injector {
+    /// Posts to the whole session, as if from the Mac's own mouse and keyboard.
+    pub fn system() -> Self {
+        Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)), main_display_bounds)
+    }
+
+    fn new(post: impl FnMut(&CGEvent) + Send + 'static, display: fn() -> CGRect) -> Self {
+        let at = CGPoint::ZERO;
+        Self { post: Box::new(post), display, buttons: BTreeSet::new(), keys: BTreeSet::new(), at }
+    }
+
     pub fn is_permitted() -> bool {
         CGPreflightPostEventAccess()
     }
@@ -138,10 +149,11 @@ impl Injector {
 
     /// Modifiers are stated on every event, so a Shift held on the Mac's own keyboard does not mix
     /// with what the viewer sends.
-    fn post(&self, event: Option<CFRetained<CGEvent>>) {
+    fn post(&mut self, event: Option<CFRetained<CGEvent>>) {
+        let Some(event) = event else { return };
         let flags = self.keys.iter().fold(CGEventFlags(0), |flags, key| flags | keys::modifier(*key));
-        CGEvent::set_flags(event.as_deref(), flags);
-        CGEvent::post(CGEventTapLocation::HIDEventTap, event.as_deref());
+        CGEvent::set_flags(Some(&event), flags);
+        (self.post)(&event);
     }
 }
 
@@ -149,7 +161,7 @@ impl InputSink for Injector {
     fn send(&mut self, event: InputEvent) {
         if let InputEvent::Move { at } | InputEvent::Button { at, .. } | InputEvent::Scroll { at, .. } = event
         {
-            self.at = at.on(main_display_bounds());
+            self.at = at.on((self.display)());
         }
         match event {
             InputEvent::Move { .. } => {
@@ -211,6 +223,72 @@ mod tests {
         let second = display(-1920.0, 100.0, 1920.0, 1080.0);
         assert_eq!(at(0.0, 0.0).on(second), CGPoint::new(-1920.0, 100.0));
         assert_eq!(at(1.0, 1.0).on(second), CGPoint::new(-1.0, 1179.0));
+    }
+
+    /// The events a script of viewer messages produces. Nothing is posted.
+    fn events(script: &[&str]) -> Vec<String> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let record = move |event: &CGEvent| {
+            let event = Some(event);
+            let at = CGEvent::location(event);
+            let field = |field| CGEvent::integer_value_field(event, field);
+            let detail = match CGEvent::r#type(event) {
+                CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
+                    let shift = CGEvent::flags(event).contains(CGEventFlags::MaskShift);
+                    format!("key={} shift={shift}", field(CGEventField::KeyboardEventKeycode))
+                }
+                CGEventType::ScrollWheel => format!(
+                    "up={} left={}",
+                    field(CGEventField::ScrollWheelEventPointDeltaAxis1),
+                    field(CGEventField::ScrollWheelEventPointDeltaAxis2)
+                ),
+                _ => format!("{},{} clicks={}", at.x, at.y, field(CGEventField::MouseEventClickState)),
+            };
+            tx.send(format!("{} {detail}", CGEvent::r#type(event).0)).unwrap();
+        };
+        let mut injector = Injector::new(record, || display(0.0, 0.0, 1512.0, 982.0));
+        for message in script {
+            injector.send(serde_json::from_str(message).unwrap());
+        }
+        injector.release_all();
+        drop(injector);
+        rx.iter().collect()
+    }
+
+    // CGEventType numbers: 1 left down, 2 left up, 5 moved, 6 left dragged, 10 key down, 11 key up,
+    // 12 flags changed, 22 scroll.
+    #[test]
+    fn a_held_button_turns_moves_into_drags_and_is_let_go_at_the_end() {
+        let got = events(&[
+            r#"{"kind":"move","at":[0.25,0.5]}"#,
+            r#"{"kind":"button","at":[0.25,0.5],"button":"left","down":true,"clicks":2}"#,
+            r#"{"kind":"move","at":[0.5,0.5]}"#,
+        ]);
+        assert_eq!(
+            got,
+            ["5 378,491 clicks=1", "1 378,491 clicks=2", "6 756,491 clicks=1", "2 756,491 clicks=1"]
+        );
+    }
+
+    #[test]
+    fn held_modifiers_mark_later_keys_and_are_let_go_at_the_end() {
+        let got = events(&[
+            r#"{"kind":"key","code":"ShiftLeft","down":true}"#,
+            r#"{"kind":"key","code":"Digit1","down":true}"#,
+            r#"{"kind":"key","code":"Digit1","down":false}"#,
+            r#"{"kind":"key","code":"KeyQ","down":false}"#,
+            r#"{"kind":"key","code":"NoSuchKey","down":true}"#,
+        ]);
+        let keys: Vec<_> = got.iter().map(|event| event.split_once(' ').unwrap().1).collect();
+        assert_eq!(
+            keys,
+            ["key=56 shift=true", "key=18 shift=true", "key=18 shift=true", "key=56 shift=false"]
+        );
+    }
+
+    #[test]
+    fn scrolling_down_in_the_browser_scrolls_down_on_the_mac() {
+        assert_eq!(events(&[r#"{"kind":"scroll","at":[0,0],"dx":0,"dy":30}"#]), ["22 up=-30 left=0"]);
     }
 
     #[test]

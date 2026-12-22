@@ -12,6 +12,8 @@ const [state, latency, turn, stop, screen, asks] = ["state", "latency", "turn", 
 
 let status = null;
 let ended = false;
+/** Why there is no live picture, if there is none. @type {string | null} */
+let pictureLost = null;
 
 // The token works once. Take it out of the address bar and this tab's history entry.
 const token = location.hash.slice(1);
@@ -19,7 +21,7 @@ history.replaceState(null, "", location.pathname);
 
 const socket = new WebSocket(`ws://${location.host}/ws`);
 const send = (type, fields) => socket.readyState === WebSocket.OPEN && socket.send(JSON.stringify({ type, ...fields }));
-const video = new ScreenVideo(screen);
+const video = new ScreenVideo(screen, (isLive) => showPictureLost(isLive ? null : "connection interrupted"));
 const isDriving = () => status?.turn === "human" && status.can_control;
 
 const ping = () => send("ping", { sent: performance.now() });
@@ -36,7 +38,7 @@ const handlers = {
   status: render,
   answer: ({ sdp }) => video.accept(sdp),
   pong: (message) => video.syncClock(message),
-  video_failed: ({ reason }) => end(`No picture: ${reason}`, { approvals: true }),
+  video_failed: ({ reason }) => showPictureLost(reason),
   stopped: () => end("Session stopped."),
 };
 socket.onmessage = ({ data }) => {
@@ -46,13 +48,20 @@ socket.onmessage = ({ data }) => {
 socket.onclose = () =>
   end(status ? "Disconnected. Waiting actions were denied. Open the new link printed on the Mac." : "Not paired. Open the link printed on the Mac.");
 
-/** The first reason wins. Approvals keep working when only the picture fails. */
-function end(reason, { approvals = false } = {}) {
+/** Approvals go on without a picture, but a frozen one must not pass for a live one. */
+function showPictureLost(reason) {
   if (ended) return;
+  pictureLost = reason;
+  screen.classList.toggle("lost", reason !== null);
+  latency.textContent = reason === null ? "" : `No live picture: ${reason}`;
+}
+
+/** The first reason wins. */
+function end(reason) {
+  if (ended) return;
+  ended = true;
   state.textContent = reason;
   latency.textContent = "";
-  if (approvals) return;
-  ended = true;
   status = null;
   video.close();
   asks.replaceChildren();
@@ -124,5 +133,5 @@ screen.addEventListener("frameshown", ({ detail }) => {
   if (ages.length > LATENCY_WINDOW) ages.shift();
 });
 setInterval(() => {
-  if (!ended && ages.length) latency.textContent = `${Math.round(percentile(ages, 0.5))} ms`;
+  if (!ended && pictureLost === null && ages.length) latency.textContent = `${Math.round(percentile(ages, 0.5))} ms`;
 }, 1000);

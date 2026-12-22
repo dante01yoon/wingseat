@@ -70,6 +70,10 @@ impl TestHost {
         Link::parse(&link)
     }
 
+    pub fn no_more_links(&mut self) -> bool {
+        self.links.try_recv().is_err()
+    }
+
     pub async fn pair(&mut self) -> Viewer {
         let link = self.link().await;
         Viewer::pair(&link).await

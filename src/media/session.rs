@@ -1,10 +1,11 @@
 //! One WebRTC peer connection, driven by str0m over a single UDP socket.
 
+use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaTime, Mid};
@@ -42,6 +43,8 @@ enum Producer {
 impl Session {
     /// Accepts the browser's offer. Returns the SDP answer and a session to [`run`](Self::run).
     pub async fn accept(offer: &str, bind: IpAddr, source: Source) -> Result<(String, Self)> {
+        // Firefox, for one, has no H.264 until it has downloaded a plugin.
+        ensure!(offer.contains("H264/90000"), "this browser does not offer H.264");
         let offer = SdpOffer::from_sdp_string(offer).context("bad SDP offer")?;
         let socket = UdpSocket::bind((bind, 0)).await.context("binding the media socket")?;
         let address = socket.local_addr()?;
@@ -60,8 +63,8 @@ impl Session {
         Ok((answer, session))
     }
 
-    /// Streams until the peer goes away. Dropping the future stops capture as well.
-    pub async fn run(mut self) -> Result<()> {
+    /// Streams until the picture is lost, and says why. Dropping the future stops the capture.
+    pub async fn run(mut self) -> Result<Infallible> {
         let mut packet = vec![0; 2000];
         loop {
             // str0m requires a full drain after every single mutation.
@@ -69,11 +72,7 @@ impl Session {
                 match self.rtc.poll_output()? {
                     Output::Timeout(at) => break at,
                     Output::Transmit(t) => drop(self.socket.send_to(&t.contents, t.destination).await?),
-                    Output::Event(event) => {
-                        if !self.handle(event)? {
-                            return Ok(());
-                        }
-                    }
+                    Output::Event(event) => self.handle(event)?,
                 }
             };
             tokio::select! {
@@ -83,7 +82,7 @@ impl Session {
                     let receive = Receive { proto: Protocol::Udp, source, destination: self.address, contents };
                     self.rtc.handle_input(Input::Receive(Instant::now(), receive))?;
                 }
-                Some(frame) = self.frames.recv() => self.send(frame)?,
+                frame = self.frames.recv() => self.send(frame.context("the Mac stopped capturing")?)?,
                 _ = tokio::time::sleep_until(deadline.into()) => {
                     self.rtc.handle_input(Input::Timeout(Instant::now()))?;
                 }
@@ -91,8 +90,7 @@ impl Session {
         }
     }
 
-    /// Returns false once the peer is gone.
-    fn handle(&mut self, event: Event) -> Result<bool> {
+    fn handle(&mut self, event: Event) -> Result<()> {
         match event {
             Event::MediaAdded(media) => self.mid = Some(media.mid),
             Event::Connected => {
@@ -102,10 +100,12 @@ impl Session {
                 });
             }
             Event::KeyframeRequest(_) => self.encoder.refresh()?,
-            Event::IceConnectionStateChange(IceConnectionState::Disconnected) => return Ok(false),
+            Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
+                bail!("the video connection was lost")
+            }
             _ => {}
         }
-        Ok(true)
+        Ok(())
     }
 
     fn send(&mut self, frame: EncodedFrame) -> Result<()> {
