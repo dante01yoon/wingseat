@@ -1,0 +1,85 @@
+name: Release
+# Makes a draft. A person reads it, tries the binary and publishes it.
+on:
+  push: { tags: ["v*"] }
+permissions: {}
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # Runs the build scripts of every dependency, so it gets no secrets and may only read.
+  build:
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: The tag must match Cargo.toml
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      # No cache: another workflow run could have put something into it.
+      - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: node --test web/*.test.js
+      - run: cargo build --locked --release --target aarch64-apple-darwin
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary
+          path: target/aarch64-apple-darwin/release/wingseat
+          if-no-files-found: error
+          retention-days: 1
+  release:
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 45
+    environment: release
+    permissions:
+      contents: write # the draft release
+      id-token: write # the identity in the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { name: binary, path: dist }
+      - name: Sign and notarize, or say that it is unsigned
+        env:
+          CERTIFICATE: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: ./scripts/package.sh dist/wingseat "${GITHUB_REF_NAME#v}"
+      # GitHub offers this for public repositories, and for private ones only on an enterprise plan.
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: dist/*.tar.gz
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          {
+            echo "For Macs with Apple silicon, macOS 14 or later. Check the download:"
+            echo
+            echo '```sh'
+            echo "shasum -a 256 -c $(basename dist/*.sha256)"
+            [ "$IS_PRIVATE" = true ] || echo "gh attestation verify $(basename dist/*.tar.gz) --repo $GITHUB_REPOSITORY"
+            echo '```'
+            if compgen -G "dist/*-unsigned.tar.gz" >/dev/null; then
+              echo
+              echo "**This build is not signed or notarized by Apple.** macOS will refuse to open a copy downloaded with a browser."
+            fi
+            if [ "$IS_PRIVATE" = true ]; then
+              echo
+              echo "**There is no build provenance attestation**, because the repository is private."
+            fi
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
+            --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
