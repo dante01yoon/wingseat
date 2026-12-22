@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
@@ -121,6 +122,7 @@ impl Host {
         let result = tokio::select! {
             result = viewer::serve(http, host.clone(), Arc::new(on_link)) => result,
             result = agent::serve(agents, host.clone()) => result,
+            result = host.forget_on_quit() => result,
             () = host.expire_asks() => Ok(()),
             () = async { host.shutdown().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
         };
@@ -172,6 +174,29 @@ impl Host {
 
     pub(crate) async fn wanted_back(&self) {
         let _ = self.seat.subscribe().wait_for(Seat::is_wanted_back).await;
+    }
+
+    pub(crate) async fn revoked(&self) {
+        let _ = self.seat.subscribe().wait_for(Seat::is_revoked).await;
+    }
+
+    /// Forgets devices. If the viewer is one of them, what is waiting is denied here, before its
+    /// connection has noticed.
+    pub(crate) fn revoke(&self, forget: impl FnOnce(&mut Seat)) {
+        self.seat(forget);
+        if self.seat.borrow().is_revoked() {
+            self.gate(Gate::viewer_lost);
+        }
+    }
+
+    /// Ctrl-\ in the host's terminal. Reading keys instead would suspend a host in the background.
+    async fn forget_on_quit(&self) -> Result<()> {
+        let mut quit = signal(SignalKind::quit())?;
+        while quit.recv().await.is_some() {
+            self.revoke(Seat::forget_all);
+            eprintln!("All devices are forgotten. Only a new link lets one in.");
+        }
+        Ok(())
     }
 
     /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.

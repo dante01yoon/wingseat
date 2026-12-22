@@ -20,6 +20,16 @@ export function reveal(text) {
   return parts;
 }
 
+const RELOAD_NOTES = {
+  tab: "This page comes back by itself after a reload. Closing the tab ends that.",
+  page: "This browser is on the Mac, where the agent could read what it stores. So this page stores nothing, and after a reload you need a new link.",
+  none: "This connection is not encrypted, so others on the network could copy a way back. After a reload or an interruption you need a new link. Over Tailscale you do not.",
+  blocked: "This browser does not let the page store anything. After a reload you need a new link.",
+};
+
+/** What a reload does to this page, and why. @param {string} wayBack */
+export const reloadNote = (wayBack) => RELOAD_NOTES[wayBack] ?? RELOAD_NOTES.none;
+
 const VENDORS = { claude: "Claude", codex: "Codex" };
 
 /** @param {{vendor: string, purpose: string, tool: string}} ask */

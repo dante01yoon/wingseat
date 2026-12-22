@@ -25,7 +25,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::auth::{Arrival, DeviceId, DeviceStatus};
+use crate::auth::{Arrival, DeviceId, DeviceStatus, Seat, WayBack};
 use crate::gate::{AskId, Status};
 use crate::host::Host;
 use crate::input::InputEvent;
@@ -81,12 +81,12 @@ enum ToViewer {
     /// Comes before the viewer's first message, so that a page never shows its secret on a connection
     /// that others may read.
     Hello {
-        can_return: bool,
+        way_back: WayBack,
     },
     /// To an accepted viewer.
     Welcome {
         device: DeviceId,
-        /// What to `Return` with. The page keeps it in memory only. Without it there is no way back.
+        /// What to `Return` with, once. Where the page may keep it depends on the `WayBack`.
         secret: Option<String>,
     },
     /// The last message to a device that cannot return.
@@ -245,10 +245,10 @@ async fn open_socket(
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade.max_message_size(MAX_MESSAGE).on_upgrade(async move |mut socket| {
-        if let Some(paired) = arrive(&mut socket, &app, peer, &headers).await {
-            // Any error, including a malformed message, ends the viewer. Dropping `paired`
+        if let Some(_paired) = arrive(&mut socket, &app, peer, &headers).await {
+            // Any error, including a malformed message, ends the viewer. Dropping `_paired`
             // then denies whatever was waiting.
-            if let Err(error) = attend(&mut socket, &app.host, paired.device).await {
+            if let Err(error) = attend(&mut socket, &app.host).await {
                 eprintln!("viewer disconnected: {error:#}");
             }
         }
@@ -257,8 +257,9 @@ async fn open_socket(
 
 async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &HeaderMap) -> Option<Paired> {
     let host = &app.host;
-    let is_safe = host.authority.is_safe_from(peer).await;
-    send(socket, &ToViewer::Hello { can_return: is_safe }).await.ok()?;
+    let way_back = host.authority.way_back(peer).await;
+    let is_safe = way_back != WayBack::None;
+    send(socket, &ToViewer::Hello { way_back }).await.ok()?;
     let first = timeout(PAIRING_TIMEOUT, socket.recv()).await.ok()??.ok()?;
     let arrival = match parse(first).ok()? {
         FromViewer::Pair { token } if host.pairing.redeem(&token) => {
@@ -272,7 +273,7 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
         let _ = send(socket, &ToViewer::Refused { busy: arrival == Arrival::Busy }).await;
         return None;
     };
-    let paired = Paired::new(app, device);
+    let paired = Paired::new(app);
     let secret = host.seat(|seat| seat.secret()).filter(|_| is_safe);
     send(socket, &ToViewer::Welcome { device, secret }).await.ok()?;
     Some(paired)
@@ -281,14 +282,13 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
 /// Exists exactly as long as a viewer is present.
 struct Paired {
     app: App,
-    device: DeviceId,
 }
 
 impl Paired {
-    fn new(app: &App, device: DeviceId) -> Self {
+    fn new(app: &App) -> Self {
         app.host.pairing.retire();
         app.host.gate(|gate| gate.viewer_paired());
-        Self { app: app.clone(), device }
+        Self { app: app.clone() }
     }
 }
 
@@ -306,14 +306,17 @@ impl Drop for Paired {
 
 /// Runs until the viewer leaves, fails, or goes quiet. The silence timer is a future of its own, so
 /// it also fires while a message to the viewer is stuck.
-async fn attend(socket: &mut WebSocket, host: &Host, device: DeviceId) -> Result<()> {
+async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
     let (heard, pings) = watch::channel(());
-    tokio::select! {
-        result = converse(socket, host, device, &heard) => return result,
+    let last_word = tokio::select! {
+        // First, so that a forgotten device gets no other word in.
+        biased;
+        () = host.revoked() => ToViewer::Refused { busy: false },
+        result = converse(socket, host, &heard) => return result,
         () = silence(pings) => anyhow::bail!("no sign of life"),
-        () = host.wanted_back() => {}
-    }
-    let _ = timeout(LAST_WORD, send(socket, &ToViewer::Replaced)).await;
+        () = host.wanted_back() => ToViewer::Replaced,
+    };
+    let _ = timeout(LAST_WORD, send(socket, &last_word)).await;
     Ok(())
 }
 
@@ -321,12 +324,7 @@ async fn silence(mut pings: watch::Receiver<()>) {
     while timeout(SILENCE_LIMIT, pings.changed()).await.is_ok_and(|ping| ping.is_ok()) {}
 }
 
-async fn converse(
-    socket: &mut WebSocket,
-    host: &Host,
-    device: DeviceId,
-    heard: &watch::Sender<()>,
-) -> Result<()> {
+async fn converse(socket: &mut WebSocket, host: &Host, heard: &watch::Sender<()>) -> Result<()> {
     let mut changes = host.changes();
     // Its own task, so a slow WebSocket cannot stall frames. Dropping the set stops the capture.
     let mut video = JoinSet::new();
@@ -350,6 +348,8 @@ async fn converse(
                     }
                     FromViewer::Ping { sent } => {
                         heard.send_replace(());
+                        // The page stores its new secret before it pings.
+                        host.seat(Seat::confirm);
                         send(socket, &ToViewer::Pong { sent, host_us: HostTime::now().0 }).await?;
                     }
                     FromViewer::Decide { id, allow } => {
@@ -362,12 +362,12 @@ async fn converse(
                     }
                     FromViewer::Input { event } => inject(host, event),
                     FromViewer::Session => send(socket, &session(host)).await?,
-                    FromViewer::Forget { device: forgotten } => {
-                        host.seat(|seat| seat.forget(forgotten));
-                        if forgotten == device {
-                            return send(socket, &ToViewer::Refused { busy: false }).await;
+                    FromViewer::Forget { device } => {
+                        host.revoke(|seat| seat.forget(device));
+                        // If it was this one, `attend` ends the connection.
+                        if host.watching().is_some() {
+                            send(socket, &session(host)).await?;
                         }
-                        send(socket, &session(host)).await?;
                     }
                     FromViewer::Stop => host.stop(),
                 }

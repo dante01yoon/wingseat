@@ -1,7 +1,7 @@
 import { Card, show } from "./cards.js";
 import { Connection } from "./connection.js";
 import { forwardInput } from "./input.js";
-import { percentile } from "./pure.js";
+import { percentile, reloadNote } from "./pure.js";
 import { forwardTouch, forwardTyping } from "./touch.js";
 import { ScreenVideo } from "./video.js";
 
@@ -24,6 +24,8 @@ const cards = new Map();
 // The token works once. Take it out of the address bar and this tab's history entry.
 const token = location.hash.slice(1);
 history.replaceState(null, "", location.pathname);
+// A newer link opened in this tab only changes the fragment, which does not load the page again.
+addEventListener("hashchange", () => location.reload());
 
 const isDriving = () => status?.turn === "human" && status.can_control;
 
@@ -41,7 +43,7 @@ const connection = new Connection(token, {
     showPictureLost("reconnecting");
   },
   over: (why) =>
-    end(why === "replaced" ? "This session continues in another tab." : "Not connected, so nothing gets approved. Open the newest link printed on the Mac."),
+    end(why === "replaced" ? "This session continues in another tab." : "Not connected, so nothing gets approved. Open the newest link printed on the Mac. A page comes back after a reload only if it was opened on another device over Tailscale."),
 });
 
 const handlers = {
@@ -124,6 +126,7 @@ setInterval(() => cards.forEach((card) => card.tick()), 1000);
 const OUTCOMES = { asked: "Asked", allowed: "Allowed", denied: "Denied", withdrawn: "Withdrawn" };
 
 function showSession({ devices, actions }) {
+  $("reload").textContent = reloadNote(connection.wayBack);
   $("actions").replaceChildren(
     ...actions.map(({ at, outcome, tool, summary, reason, device }) => {
       const item = document.createElement("li");

@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::net::{TcpStream, UnixStream};
-use tokio::process::{Child, Command};
+use tokio::process::{Child, ChildStdout, Command};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
@@ -105,7 +105,7 @@ impl Link {
     pub async fn connect_properly(&self) -> Viewer {
         let mut viewer =
             self.connect(&self.address, Some(&format!("http://{}", self.address))).await.unwrap();
-        assert_eq!(viewer.next().await, Some(json!({ "type": "hello", "can_return": true })));
+        assert_eq!(viewer.next().await, Some(json!({ "type": "hello", "way_back": "page" })));
         viewer
     }
 
@@ -130,6 +130,13 @@ impl Viewer {
         viewer.send(json!({ "type": "pair", "token": link.token })).await;
         viewer.status(|_| true).await;
         viewer
+    }
+
+    /// Comes back with a secret and returns the welcome, which has the next one.
+    pub async fn back(link: &Link, secret: &Value) -> (Self, Value) {
+        let mut viewer = link.connect_properly().await;
+        let answer = viewer.hello(json!({ "type": "return", "secret": secret })).await.unwrap();
+        (viewer, answer)
     }
 
     /// Sends the first message and returns the answer.
@@ -184,6 +191,26 @@ impl Viewer {
         self.send(json!({ "type": "ping", "sent": 1.0 })).await;
         while self.next().await.expect("still connected")["type"] != "pong" {}
     }
+}
+
+/// `wingseat host` as a process of its own, and the lines it prints.
+pub async fn host_process(listen: &str) -> (Child, Lines<BufReader<ChildStdout>>, PathBuf) {
+    let socket = fresh_socket();
+    let mut host = Command::new(WINGSEAT)
+        .args(["host", "--socket"])
+        .arg(&socket)
+        .args(["--listen", listen, "--test-pattern"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let lines = BufReader::new(host.stdout.take().unwrap()).lines();
+    (host, lines, socket)
+}
+
+pub async fn next_link(lines: &mut Lines<BufReader<ChildStdout>>) -> Link {
+    Link::parse(&timeout(SOON, lines.next_line()).await.expect("a pairing link").unwrap().unwrap())
 }
 
 pub fn fresh_socket() -> PathBuf {

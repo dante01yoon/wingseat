@@ -2,13 +2,11 @@
 
 mod common;
 
-use std::process::Stdio;
 use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio_tungstenite::tungstenite::{Error, Message};
 
 #[tokio::test]
@@ -91,17 +89,8 @@ async fn silent_viewer_counts_as_disconnected() {
 
 #[tokio::test]
 async fn host_crash_blocks() {
-    let socket = fresh_socket();
-    let mut host = Command::new(WINGSEAT)
-        .args(["host", "--socket"])
-        .arg(&socket)
-        .args(["--listen", "127.0.0.1:0", "--test-pattern"])
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut output = BufReader::new(host.stdout.take().unwrap()).lines();
-    let link = Link::parse(&output.next_line().await.unwrap().unwrap());
+    let (mut host, mut lines, socket) = host_process("127.0.0.1:0").await;
+    let link = next_link(&mut lines).await;
     let mut viewer = Viewer::pair(&link).await;
     let waiting = hook(&socket, "Bash").await;
     viewer.waiting_ask().await;
@@ -228,6 +217,86 @@ async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
     let mut refused = link.connect_properly().await;
     assert_eq!(refused.hello(back).await.unwrap()["type"], "refused");
     assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
+}
+
+#[tokio::test]
+async fn a_secret_works_once() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let mut viewer = link.connect_properly().await;
+    let first = viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    drop(viewer);
+    host.link().await;
+    let (mut viewer, welcome) = Viewer::back(&link, &first).await;
+    assert_eq!(welcome["type"], "welcome");
+    assert_ne!(welcome["secret"], first);
+    viewer.settle().await; // Its ping shows that it has the next one.
+
+    let (_, replayed) = Viewer::back(&link, &first).await;
+    assert_eq!(replayed, json!({ "type": "refused", "busy": false }));
+    viewer.settle().await;
+    let waiting = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(waiting).await;
+}
+
+/// Neither a foreign page nor one served by another port of this Mac gets as far as showing a secret.
+#[tokio::test]
+async fn a_secret_from_a_foreign_origin_does_not_count() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let mut viewer = link.connect_properly().await;
+    let secret =
+        viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    drop(viewer);
+    host.link().await;
+    for origin in [None, Some("http://evil.example"), Some("http://127.0.0.1:1"), Some("null")] {
+        assert!(link.connect(&link.address, origin).await.is_err(), "{origin:?}");
+    }
+    assert_eq!(Viewer::back(&link, &secret).await.1["type"], "welcome", "the owner is not locked out");
+}
+
+#[tokio::test]
+async fn the_mac_takes_back_every_device() {
+    let (host, mut lines, socket) = host_process("127.0.0.1:0").await;
+    let quit = || assert_eq!(unsafe { libc::kill(host.id().unwrap() as i32, libc::SIGQUIT) }, 0);
+    let link = next_link(&mut lines).await;
+    let mut away = link.connect_properly().await;
+    let away_secret =
+        away.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    drop(away);
+    let link = next_link(&mut lines).await;
+    let mut viewer = link.connect_properly().await;
+    let secret =
+        viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    let waiting = hook(&socket, "Bash").await;
+    viewer.waiting_ask().await;
+
+    quit();
+    assert_blocked(waiting, "viewer disconnected").await;
+    assert_eq!(viewer.until("refused").await["busy"], false);
+    assert_eq!(viewer.next().await, None);
+    for secret in [&secret, &away_secret] {
+        assert_eq!(Viewer::back(&link, secret).await.1, json!({ "type": "refused", "busy": false }));
+    }
+    assert_blocked(hook(&socket, "Bash").await, "No one is watching").await;
+    // The host goes on, and only its new link lets someone in.
+    Viewer::pair(&next_link(&mut lines).await).await;
+}
+
+#[tokio::test]
+async fn a_restarted_host_knows_no_device() {
+    let (mut host, mut lines, _) = host_process("127.0.0.1:0").await;
+    let link = next_link(&mut lines).await;
+    let mut viewer = link.connect_properly().await;
+    let secret =
+        viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    host.kill().await.unwrap();
+    // The same address, so for the browser it is the same site with the same storage.
+    let (_host, mut lines, _) = host_process(&link.address).await;
+    assert_eq!(next_link(&mut lines).await.address, link.address);
+    assert_eq!(Viewer::back(&link, &secret).await.1, json!({ "type": "refused", "busy": false }));
 }
 
 #[tokio::test]

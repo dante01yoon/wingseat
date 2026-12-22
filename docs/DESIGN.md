@@ -1,6 +1,6 @@
 # Design
 
-Why Wingseat has the shape it has, up to milestone 1. Two independent designs and a spike came before milestone 0. This is what survived.
+Why Wingseat has the shape it has, up to milestone 2. Two independent designs and a spike came before milestone 0. This is what survived.
 
 ## Three processes, two channels
 
@@ -119,5 +119,5 @@ Releases are built for Apple silicon only, because we have no Intel Mac to test 
 - One viewer, the main display, no audio.
 - Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
-- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and has to connect again with a new link to get the picture back.
+- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.
