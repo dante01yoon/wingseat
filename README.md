@@ -8,6 +8,8 @@ This is milestone 1: one Mac, one viewer, and Claude Code or Codex. Read the [th
 
 You need macOS 14 or later, Rust 1.91 or later, and Claude Code 2.1.332 or Codex 0.177.4 or later. The app you start the host from, such as Terminal, needs Screen Recording permission. For `--control` it also needs Accessibility.
 
+`wingseat doctor` checks permissions, agents and hooks, and gives the exact fix for each problem.
+
 1. Build:
 
    ```sh
@@ -21,7 +23,7 @@ You need macOS 14 or later, Rust 1.91 or later, and Claude Code 2.1.332 or Codex
    target/release/wingseat host --control   # the viewer may take the mouse and keyboard
    ```
 
-3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead:
+3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead. The page then also survives a reload:
 
    ```sh
    target/release/wingseat host --listen 100.x.y.z:7878
@@ -43,10 +45,14 @@ Two things work differently from starting the agent yourself, because [what you 
 
 While it runs:
 
+- **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
 - **Stop session** kills the agent and the command it is running, then ends the host.
+- **Session** lists what the agent asked for, and the devices that can come back. The same list is in `~/.wingseat/actions.jsonl`.
 
-If the viewer disconnects or reloads, the host prints a new link.
+On a phone with control: tap to click, swipe to scroll, hold and move to drag, hold and let go to right-click, pinch to zoom, and **Keyboard** to type.
+
+If the connection drops, the page comes back by itself. Requests that were waiting stay denied. On a LAN address, or after a reload on this Mac, open the new link that the host prints. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
 ## Test it
 
@@ -55,6 +61,9 @@ cargo test                       # the gate, the network checks and the real hoo
 node --test web/*.test.js
 npm --prefix bench install
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
+node bench/phone.mjs             # touch, two-tap approval, reconnecting, in a pretend iPhone
+node bench/mutants.mjs           # breaks the gate in 23 ways; the random test must notice each
+node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
 ```
@@ -66,13 +75,14 @@ No test needs a permission except `latency.mjs --screen` and `input.mjs`.
 | File | What it owns |
 |---|---|
 | `src/gate.rs` | Every approval decision. No I/O. Start here |
-| `src/viewer.rs`, `src/auth.rs` | The human's channel: page, WebSocket, pairing |
+| `src/viewer.rs`, `src/auth.rs` | The human's channel: page, WebSocket, pairing, devices |
 | `src/agent.rs`, `src/hook.rs` | The agent's channel: socket and hook |
 | `src/launch.rs`, `src/claude.rs`, `src/codex.rs`, `src/process.rs` | Starting an agent with the gate in place, and ending it |
-| `src/card.rs` | What an approval shows |
+| `src/card.rs`, `src/log.rs` | What an approval shows, and what is kept of it |
+| `src/doctor.rs` | `wingseat doctor` |
 | `src/media/` | Capture, H.264 encoding, WebRTC |
 | `src/input.rs`, `src/keys.rs` | Mouse and keyboard |
-| `web/` | The viewer page. No build step |
+| `web/` | The viewer page. No build step. `cards.js` is the approval, `connection.js` the way back, `touch.js` the phone |
 
 [Design](docs/DESIGN.md) explains the choices and [Measurements](docs/MEASUREMENTS.md) has the numbers.
 

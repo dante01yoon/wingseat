@@ -51,7 +51,7 @@ try {
       { timeout: 2000 }, wanted.type, wanted)).jsonValue();
 
   const page = await viewer.newPage();
-  await page.setViewport({ width: 1280, height: 720 });
+  await page.setViewport({ width: 1280, height: 720, hasTouch: true });
   await page.goto(line.slice(line.indexOf("http://")));
   await page.waitForFunction(() => document.getElementById("latency").textContent);
   await page.click("#turn");
@@ -89,6 +89,10 @@ try {
   await seen({ type: "keydown", code: "KeyW" });
   const shifted = await seen({ type: "keydown", code: "Digit1" });
   assert.equal(shifted.key, "!");
+  // From an on-screen keyboard: text without keys.
+  await page.focus("#typing");
+  await (await page.createCDPSession()).send("Input.insertText", { text: "안녕 👋" });
+  await window.waitForFunction(() => document.querySelector("textarea").value.includes("안녕 👋"), { timeout: 2000 });
   console.log(JSON.stringify({ display: `${width}x${height}`, cursorErrorPoints: Number(error.toFixed(2)), deltaY }));
 } finally {
   await Promise.all([target.close(), viewer.close()]);

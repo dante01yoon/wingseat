@@ -31,6 +31,28 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 - Time from the browser's expected display time to light leaving the panel.
 - Input latency, from a click in the browser to its effect on the Mac.
 
+## Approval and pause
+
+Release build with the test pattern, 200 rounds per run, three runs each. The page ran in headless Chrome 159 at iPhone size. The Air was connected over Tailscale, directly and not through a relay. The table shows the range over the three runs. Reproduce with `bench/approval.mjs`.
+
+| What | Viewer | p50 | p95 | Slowest |
+|---|---|---|---|---|
+| Request on the page | same Mac | 17 ms | 18 to 23 ms | 39 ms |
+| Request on the page | MacBook Air | 35 to 41 ms | **117 to 140 ms** | 304 ms |
+| Agent paused | same Mac | 16 ms | 17 ms | 18 ms |
+| Agent paused | MacBook Air | 24 to 25 ms | **46 to 57 ms** | 160 ms |
+
+Every number is a round trip on a single clock, so it is an upper bound:
+
+- **Request on the page** runs from starting the real hook process until it has exited again. In between, the page drew the card and answered Deny. All 1,200 denied calls stayed blocked.
+- **Agent paused** runs from the click on **Take control** until the page has drawn the answer. The host closes the gate before it answers. A command that is already running goes on.
+
+Neither covers a mobile network or a real phone. The time the agent itself takes to start its hook is not included.
+
+## Random sessions
+
+`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in under a second. They make 98,277 calls: 1,956 were allowed and ran, 79,990 were refused, and the rest were withdrawn, routine or unfinished. The test found no call that ran without a human's Allow for that call. These trials cover the gate, not the processes around it. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
+
 ## Cost
 
 | Source | Received bitrate | Host CPU, of one core |
