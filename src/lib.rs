@@ -16,4 +16,5 @@ pub mod launch;
 pub mod log;
 pub mod media;
 mod process;
+mod tailscale;
 mod viewer;

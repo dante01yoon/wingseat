@@ -25,7 +25,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::auth::{DeviceId, DeviceStatus, Keep};
+use crate::auth::{Arrival, DeviceId, DeviceStatus, Keep};
 use crate::gate::{AskId, Status};
 use crate::host::Host;
 use crate::input::InputEvent;
@@ -254,27 +254,21 @@ async fn open_socket(
 async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &HeaderMap) -> Option<Paired> {
     let host = &app.host;
     let first = timeout(PAIRING_TIMEOUT, socket.recv()).await.ok()??.ok()?;
-    let device = match parse(first).ok()? {
+    let arrival = match parse(first).ok()? {
         FromViewer::Pair { token } if host.pairing.redeem(&token) => {
             let user_agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok());
-            host.devices.add(user_agent.unwrap_or_default(), Instant::now())
+            host.seat(|seat| seat.pair(user_agent.unwrap_or_default(), Instant::now()))
         }
-        FromViewer::Return { secret } => match host.devices.recognize(&secret, Instant::now()) {
-            Some(device) => device,
-            None => {
-                let _ = send(socket, &ToViewer::Refused { busy: false }).await;
-                return None;
-            }
-        },
+        FromViewer::Return { secret } => host.come_back(&secret).await,
         _ => return None,
     };
-    if !host.sit(device).await {
-        let _ = send(socket, &ToViewer::Refused { busy: true }).await;
+    let Arrival::Seated(device) = arrival else {
+        let _ = send(socket, &ToViewer::Refused { busy: arrival == Arrival::Busy }).await;
         return None;
-    }
+    };
     let paired = Paired::new(app, device);
-    let keep = host.authority.keep(peer);
-    let secret = host.devices.secret(device).filter(|_| keep != Keep::Nowhere);
+    let keep = host.authority.keep(peer).await;
+    let secret = host.seat(|seat| seat.secret()).filter(|_| keep != Keep::Nowhere);
     send(socket, &ToViewer::Welcome { device, secret, keep }).await.ok()?;
     Some(paired)
 }
@@ -298,11 +292,10 @@ impl Drop for Paired {
         let host = &self.app.host;
         host.gate(|gate| gate.viewer_lost());
         release_input(host);
-        host.devices.left(self.device, Instant::now());
         if !host.is_stopped() {
             self.app.show_link();
         }
-        host.stand_up();
+        host.seat(|seat| seat.stand_up(Instant::now()));
     }
 }
 
@@ -365,7 +358,7 @@ async fn converse(
                     FromViewer::Input { event } => inject(host, event),
                     FromViewer::Session => send(socket, &session(host)).await?,
                     FromViewer::Forget { device: forgotten } => {
-                        host.devices.forget(forgotten);
+                        host.seat(|seat| seat.forget(forgotten));
                         if forgotten == device {
                             return send(socket, &ToViewer::Refused { busy: false }).await;
                         }
@@ -392,7 +385,7 @@ async fn converse(
 }
 
 fn session(host: &Host) -> ToViewer {
-    ToViewer::Session { devices: host.devices.list(), actions: host.log.recent() }
+    ToViewer::Session { devices: host.seat(|seat| seat.list(Instant::now())), actions: host.log.recent() }
 }
 
 /// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else
