@@ -1,5 +1,5 @@
 import { forwardInput } from "./input.js";
-import { describe, heading, percentile, reveal } from "./pure.js";
+import { heading, percentile, reveal } from "./pure.js";
 import { ScreenVideo } from "./video.js";
 
 const PING_MS = 1000;
@@ -39,7 +39,9 @@ const handlers = {
   answer: ({ sdp }) => video.accept(sdp),
   pong: (message) => video.syncClock(message),
   video_failed: ({ reason }) => showPictureLost(reason),
-  stopped: () => end("Session stopped."),
+  stopping: () => (state.textContent = "Stopping the agent…"),
+  stopped: ({ clean }) =>
+    end(clean ? "Session stopped." : "No more actions are allowed, but some of the agent's processes may still be running. Check the Mac."),
 };
 socket.onmessage = ({ data }) => {
   const message = JSON.parse(data);
@@ -95,12 +97,20 @@ function renderAsks(isHuman) {
   tick();
 }
 
+/** Sets text that came from the agent. */
+function show(element, text) {
+  element.replaceChildren(
+    ...reveal(text).map((part) => ("text" in part ? part.text : Object.assign(document.createElement("mark"), { textContent: part.hidden }))),
+  );
+}
+
 function addCard(ask) {
   const card = $("ask").content.firstElementChild.cloneNode(true);
   card.dataset.id = ask.id;
-  card.querySelector("h2").textContent = heading(ask);
-  card.querySelector("pre").textContent = describe(ask.input);
-  card.querySelector(".where").textContent = `in ${reveal(ask.cwd)}`;
+  show(card.querySelector("h2"), heading(ask));
+  show(card.querySelector("pre"), ask.text);
+  show(card.querySelector(".details"), ask.details.map(([name, value]) => `${name}: ${value}`).join("\n"));
+  show(card.querySelector(".where"), `in ${ask.cwd}`);
   card.querySelector(".allow").onclick = () => send("decide", { id: ask.id, allow: true });
   card.querySelector(".deny").onclick = () => send("decide", { id: ask.id, allow: false });
   setTimeout(() => {
@@ -115,7 +125,7 @@ function tick() {
   for (const card of asks.children) {
     const seconds = Math.max(0, Math.ceil((card.dataset.expires - performance.now()) / 1000));
     card.querySelector(".clock").textContent =
-      status?.turn === "human" ? "On hold until you hand back." : `Denied automatically in ${seconds} s`;
+      status?.turn === "human" ? "On hold. The clock restarts when you hand back." : `Denied automatically in ${seconds} s`;
   }
 }
 setInterval(tick, 1000);

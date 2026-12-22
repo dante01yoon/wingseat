@@ -5,17 +5,18 @@
 //! runs as the same user and can always open it.
 
 use std::fs;
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::io::ErrorKind;
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Semaphore, oneshot};
 use tokio::time::timeout;
 
 use crate::gate::{Purpose, ToolCall, Vendor, Verdict};
@@ -24,6 +25,8 @@ use crate::host::Host;
 const MAX_REQUEST: u64 = 1024 * 1024;
 /// Codex raises this when a call needs more than its sandbox allows.
 pub const PERMISSION_REQUEST: &str = "PermissionRequest";
+/// Hooks and launchers at once. More are hung up on, which a hook takes as a denial.
+pub const MAX_CONNECTIONS: usize = 64;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -35,6 +38,10 @@ pub enum Request {
     },
     /// Sent by the launcher, which keeps the connection open to learn when to stop the agent.
     Supervise,
+    /// The launcher's last word: how many of the agent's processes it could not end.
+    Ended {
+        left: usize,
+    },
 }
 
 /// The fields we use from the JSON an agent gives its hook. Both vendors use these names.
@@ -75,11 +82,15 @@ pub fn default_socket() -> Result<PathBuf> {
 pub async fn listen(path: &Path) -> Result<UnixListener> {
     let directory = path.parent().context("the socket path has no directory")?;
     fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
-    if UnixStream::connect(path).await.is_ok() {
-        bail!("another wingseat host is already running on {}", path.display());
-    }
-    if path.exists() {
-        fs::remove_file(path)?;
+    if let Ok(found) = fs::symlink_metadata(path) {
+        // SAFETY: plain system call that cannot fail.
+        let is_ours = found.uid() == unsafe { libc::geteuid() };
+        ensure!(found.file_type().is_socket() && is_ours, "{} is not a socket of yours", path.display());
+        match UnixStream::connect(path).await {
+            // Only this error says that nobody is listening any more.
+            Err(error) if error.kind() == ErrorKind::ConnectionRefused => fs::remove_file(path)?,
+            _ => bail!("another wingseat host is already running on {}", path.display()),
+        }
     }
     let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
@@ -87,10 +98,13 @@ pub async fn listen(path: &Path) -> Result<UnixListener> {
 }
 
 pub async fn serve(listener: UnixListener, host: Arc<Host>) -> Result<()> {
+    let free = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     loop {
         let (stream, _) = listener.accept().await?;
+        let Ok(permit) = free.clone().try_acquire_owned() else { continue };
         let host = host.clone();
         tokio::spawn(async move {
+            let _permit = permit;
             // An error here means the other end went away; the ask, if any, is withdrawn.
             let _ = handle(stream, &host).await;
         });
@@ -110,12 +124,22 @@ async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
             _ = hung_up(&mut reader) => return Ok(()),
         },
         Ok(Request::Supervise) => {
+            let launcher = host.launcher();
             send(&mut writer, &Reply::Supervising).await?;
+            let mut last_word = String::new();
             tokio::select! {
-                _ = host.stopped() => Reply::Stop,
-                _ = hung_up(&mut reader) => return Ok(()),
+                _ = host.stopped() => {
+                    send(&mut writer, &Reply::Stop).await?;
+                    reader.read_line(&mut last_word).await?;
+                }
+                read = reader.read_line(&mut last_word) => drop(read?),
             }
+            if let Ok(Request::Ended { left }) = serde_json::from_str(&last_word) {
+                launcher.ended(left);
+            }
+            return Ok(());
         }
+        Ok(Request::Ended { .. }) => Reply::Deny { reason: "Nothing was started here.".into() },
     };
     send(&mut writer, &reply).await
 }
@@ -129,7 +153,11 @@ async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
     let (tx, rx) = oneshot::channel();
     let id = host.gate(|gate| gate.ask(call, tx, Instant::now()));
     let _withdraw = id.map(|id| Withdraw { host, id });
-    rx.await.unwrap_or(Verdict::Deny("Wingseat dropped the request."))
+    match (rx.await, id) {
+        (Ok(Verdict::Allow), Some(id)) => host.gate(|gate| gate.deliver(id)),
+        (Ok(Verdict::Allow), None) | (Err(_), _) => Verdict::Deny("Wingseat dropped the request."),
+        (Ok(verdict), _) => verdict,
+    }
 }
 
 /// Takes the ask off the viewer's screen when the hook stops waiting, for whatever reason.

@@ -1,22 +1,20 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, describe, heading, percentile, reveal, screenPoint } from "./pure.js";
+import { Clock, heading, nearestPoint, percentile, reveal, screenPoint } from "./pure.js";
 
-test("hidden and reordering characters become visible", () => {
-  assert.equal(reveal("rm a\u202egnp.txt"), "rm a\\u{202e}gnp.txt");
-  assert.equal(reveal("ls\u200b\r\x1b[2K\u3164"), "ls\\u{200b}\\u{d}\\u{1b}[2K\\u{3164}");
-  assert.equal(reveal("한글 é 😀\n\tok"), "한글 é 😀\n\tok");
-});
-
-test("a plain command reads as itself, anything else shows every field", () => {
-  assert.equal(describe({ command: "rm x", description: "List files" }), "rm x");
-  assert.match(describe({ command: "rm x", dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
-  assert.match(describe({ file_path: "/a", content: "b" }), /"content": "b"/);
-  assert.equal(describe(null), "null");
+test("hidden and reordering characters become marks that text cannot imitate", () => {
+  assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
+  assert.deepEqual(reveal("\r\x1b[2K\u3164"), [
+    { hidden: "U+000D" }, { hidden: "U+001B" }, { text: "[2K" }, { hidden: "U+3164" },
+  ]);
+  assert.deepEqual(reveal("한글 é 😀\n\tok"), [{ text: "한글 é 😀\n\tok" }]);
+  assert.notDeepEqual(reveal("a\u200bb"), reveal("aU+200Bb"));
+  for (const blank of ["\u00a0", "\u2003", "\u2800", "\ufe0f", "\u034f", "\u{e0041}", "\ud800"])
+    assert.ok("hidden" in reveal(blank)[0], blank.codePointAt(0).toString(16));
 });
 
 test("the heading names the agent, and says when it wants out of its sandbox", () => {
-  assert.equal(heading({ vendor: "claude", purpose: "run", tool: "Ba\u200bsh" }), "Let Claude use Ba\\u{200b}sh?");
+  assert.equal(heading({ vendor: "claude", purpose: "run", tool: "Bash" }), "Let Claude use Bash?");
   assert.match(heading({ vendor: "codex", purpose: "escalate", tool: "Bash" }), /^Let Codex use Bash outside/);
 });
 
@@ -27,6 +25,8 @@ test("pointer positions account for letterboxing and ignore the bars", () => {
   assert.deepEqual(screenPoint(box, video, { x: 856, y: 641 }), [0.5, 0.5]);
   assert.deepEqual(screenPoint(box, video, { x: 1612, y: 1132 }), [1, 1]);
   assert.equal(screenPoint(box, video, { x: 856, y: 149 }), null);
+  assert.deepEqual(nearestPoint(box, video, { x: 856, y: 149 }), [0.5, 0]);
+  assert.deepEqual(nearestPoint(box, video, { x: 9999, y: 641 }), [1, 0.5]);
 });
 
 test("frame age survives clock offset, slow pings and RTP wraparound", () => {

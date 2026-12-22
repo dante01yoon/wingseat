@@ -5,17 +5,17 @@ Why milestone 0 has the shape it has. Two independent designs and a spike came f
 ## Three processes, two channels
 
 ```
- browser ── HTTP + WebSocket, WebRTC video ── wingseat host ── Unix socket ──┬─ wingseat claude ── claude
+ browser ── HTTP + WebSocket, WebRTC video ── wingseat host ── Unix socket ──┬─ wingseat claude/codex ── agent
  (human)          TCP, paired                 gate, screen, input            └─ wingseat hook  (once per tool call)
 ```
 
 What a message can do depends on the channel it arrives on. The viewer's channel can decide. The agent's channel can ask, wait and be told to stop. They share no listener and no message type.
 
-The host does not start the agent. macOS would then give the agent the host's Screen Recording and Accessibility permissions, and the agent could click Allow itself. `wingseat claude` runs in your terminal, keeps a connection to the host, and kills the agent when the host says stop or disappears.
+The host does not start the agent. macOS would then give the agent the host's Screen Recording and Accessibility permissions, and the agent could click Allow itself. `wingseat claude` or `wingseat codex` runs in your terminal, keeps a connection to the host, and kills the agent when the host says stop or disappears.
 
 ## A gate that fails closed by ownership
 
-`Gate` in `src/gate.rs` is a state machine without I/O. A waiting call is an entry that owns the only sender for its answer. Remove the entry for any reason, and the hook sees a closed channel, which it treats as a denial. Only one line in the program can send Allow.
+`Gate` in `src/gate.rs` is a state machine without I/O. A waiting call is an entry that owns the only sender for its answer. Remove the entry for any reason, and the hook sees a closed channel, which it treats as a denial. Only one line in the program can send Allow, and only one can deliver it.
 
 `Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts.
 
@@ -31,7 +31,31 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 Claude Code lets a call through when a hook crashes or times out. Two things prevent that. The hook exits with code 2 on every error it can see, and `onFailure: "block"` covers the ones it cannot. The same hook is on `PreSkillShellCommand`, because shell commands embedded in skills do not reach `PreToolUse`.
 
+Any other hook may replace a call's input after we approved it, so Claude Code starts with `--setting-sources ""`. We looked for something milder. Returning the approved input ourselves works only if our hook finishes last. Answering `ask` does not raise a second, final question in `-p` mode. The managed-only lock also drops our hook. Scanning files for hooks would miss some places and any file added later. `--add-dir` brings `CLAUDE.md` back.
+
 The settings go in through `--settings` for that one run, so your own Claude Code settings do not change. The launcher refuses flags such as `--bare` that would remove the hook.
+
+## Codex: the same hook, fewer guarantees
+
+We compared Codex's interfaces on 0.177.4, by documentation and by running them.
+
+| Mechanism | Verdict |
+|---|---|
+| `PreToolUse` hook | **Chosen.** Sees shell commands, `apply_patch`, MCP tools, calls made from code mode and calls by subagents, in every approval mode |
+| `PermissionRequest` hook | **Also used**, but it covers only calls that want to leave Codex's sandbox. The card says so |
+| App-server approvals | No answer means no action, which is what we want. But Codex asks only for what its own policy does not already allow, and the policy that asked for everything is gone. We would also have to replace the whole terminal UI |
+| Sandbox alone | Blocks without asking |
+
+What a Codex hook does not give us, and what we do about it:
+
+| We ran | Codex did | So |
+|---|---|---|
+| A hook that exits 1, aborts or times out | ran the command | A shell around the hook turns any failure into a block. The hook gives up a minute before Codex would |
+| A hook that exits 2 and prints nothing | ran the command | The shell always prints a reason |
+| `write_stdin` into an approved `python3` | no hook saw it | Approval rewrites the command to start with `exec </dev/null` |
+| A hook that nobody reviewed | skipped it with a warning | We state the hash of our own hook for this run. We do not use `--dangerously-bypass-hook-trust`, which would also trust a project's hooks |
+
+The hash comes from `hooks/list`, and a second `hooks/list` proves that it took. That costs about a second per start.
 
 ## Media
 

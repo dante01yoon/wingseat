@@ -9,22 +9,19 @@ use std::io::{IsTerminal, Write};
 use std::mem::MaybeUninit;
 use std::path::Path;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::process::{Child, Command};
+use tokio::process::Command;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::time::timeout;
 
 use crate::agent::{Reply, Request};
 use crate::gate::Vendor;
-use crate::{claude, codex};
+use crate::{claude, codex, process};
 
 /// Main screen, visible cursor, no mouse reports, no bracketed paste, plain keys.
 const LEAVE_FULL_SCREEN: &str = "\x1b[?1049l\x1b[?25h\x1b[?1000l\x1b[?1006l\x1b[?2004l\x1b[<u";
-const GRACE: Duration = Duration::from_secs(2);
 
 pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<ExitCode> {
     let wingseat = std::env::current_exe()?;
@@ -37,9 +34,7 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
         .await
         .context("no Wingseat host is running. Start one with `wingseat host`")?;
     let mut host = BufReader::new(host);
-    let mut request = serde_json::to_vec(&Request::Supervise)?;
-    request.push(b'\n');
-    host.write_all(&request).await?;
+    tell(&mut host, &Request::Supervise).await?;
     ensure!(matches!(next_reply(&mut host).await?, Reply::Supervising), "the host refused this session");
 
     let _terminal = Terminal::remember();
@@ -52,6 +47,7 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
     loop {
         tokio::select! {
             status = agent.wait() => {
+                let _ = tell(&mut host, &Request::Ended { left: 0 }).await;
                 return Ok(ExitCode::from(status?.code().unwrap_or(1) as u8));
             }
             reply = next_reply(&mut host) => {
@@ -67,7 +63,12 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
             _ = hangup.recv() => break,
         }
     }
-    stop(&mut agent).await?;
+    let left = process::end(&mut agent).await?;
+    if left > 0 {
+        eprintln!("wingseat: {left} of the agent's processes are still running");
+    }
+    // The host may be gone, which is one of the reasons to be here.
+    let _ = tell(&mut host, &Request::Ended { left }).await;
     Ok(ExitCode::FAILURE)
 }
 
@@ -95,6 +96,12 @@ impl Drop for Terminal {
     }
 }
 
+async fn tell(host: &mut BufReader<UnixStream>, request: &Request) -> Result<()> {
+    let mut line = serde_json::to_vec(request)?;
+    line.push(b'\n');
+    Ok(host.write_all(&line).await?)
+}
+
 async fn next_reply(host: &mut BufReader<UnixStream>) -> Result<Reply> {
     let mut line = String::new();
     host.read_line(&mut line).await?;
@@ -114,45 +121,6 @@ pub async fn reported_version(program: &str) -> Result<String> {
 pub fn parse_version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.splitn(3, '.').map(|part| part.parse().ok());
     Some([parts.next()??, parts.next()??, parts.next()??])
-}
-
-/// Kills whatever the agent is running, then asks the agent itself to exit so it can restore the
-/// terminal, and insists after a grace period.
-async fn stop(agent: &mut Child) -> Result<()> {
-    let Some(pid) = agent.id() else { return Ok(()) };
-    for child in descendants(pid).await? {
-        send_signal(child, libc::SIGKILL);
-    }
-    send_signal(pid, libc::SIGTERM);
-    if timeout(GRACE, agent.wait()).await.is_err() {
-        agent.kill().await?;
-    }
-    Ok(())
-}
-
-fn send_signal(pid: u32, signal: i32) {
-    // SAFETY: plain system call. The process may already be gone, which is fine.
-    unsafe { libc::kill(pid as i32, signal) };
-}
-
-/// Agents give each command its own process group, so the group is not enough.
-async fn descendants(root: u32) -> Result<Vec<u32>> {
-    let table = Command::new("/bin/ps").args(["-axo", "pid=,ppid="]).output().await?;
-    let table = String::from_utf8_lossy(&table.stdout);
-    let rows: Vec<(u32, u32)> = table
-        .lines()
-        .filter_map(|row| {
-            let mut columns = row.split_whitespace().map(|column| column.parse().ok());
-            Some((columns.next()??, columns.next()??))
-        })
-        .collect();
-    let mut family = vec![root];
-    let mut next = 0;
-    while let Some(&parent) = family.get(next) {
-        family.extend(rows.iter().filter(|row| row.1 == parent).map(|row| row.0));
-        next += 1;
-    }
-    Ok(family.split_off(1))
 }
 
 #[cfg(test)]

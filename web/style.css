@@ -72,6 +72,9 @@ article pre {
   direction: ltr;
   unicode-bidi: bidi-override;
 }
+article pre:empty { display: none; }
+article pre.details { max-height: 20dvh; background: none; padding: 0; color: var(--muted); }
+mark { margin: 0 1px; padding: 0 3px; border-radius: 3px; background: var(--danger); color: #fff; font-size: 0.8em; }
 article .where, article .clock { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 article footer { display: flex; gap: 8px; margin-top: 12px; }
 article footer button { flex: 1; }

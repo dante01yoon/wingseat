@@ -1,5 +1,6 @@
 //! The host process: owns the gate and connects the viewer and agent channels to it.
 
+use std::cell::Cell;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::time::timeout;
 
 use crate::auth::{Authority, Pairing};
 use crate::gate::Gate;
@@ -16,6 +18,8 @@ use crate::media::Source;
 use crate::{agent, viewer};
 
 const EXPIRY_TICK: Duration = Duration::from_millis(250);
+/// Longer than a launcher takes to insist.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(6);
 /// Lets the last messages reach the viewer and the launcher before the process exits.
 const FAREWELL: Duration = Duration::from_millis(500);
 
@@ -34,10 +38,39 @@ pub struct Host {
     /// Bumped whenever the gate may have changed. Readers take a fresh snapshot.
     changes: watch::Sender<u64>,
     stopped: watch::Sender<bool>,
+    launchers: watch::Sender<Launchers>,
     pub(crate) control: Option<Mutex<Box<dyn InputSink>>>,
     pub(crate) pairing: Pairing,
     pub(crate) authority: Authority,
     pub(crate) source: Source,
+}
+
+#[derive(Default)]
+struct Launchers {
+    running: usize,
+    /// A launcher went away without confirming that its agent is gone. Stays set.
+    unclean: bool,
+}
+
+/// One connected launcher, for as long as it is connected.
+pub(crate) struct Launcher<'a> {
+    host: &'a Host,
+    clean: Cell<bool>,
+}
+
+impl Launcher<'_> {
+    pub(crate) fn ended(&self, left: usize) {
+        self.clean.set(left == 0);
+    }
+}
+
+impl Drop for Launcher<'_> {
+    fn drop(&mut self) {
+        self.host.launchers.send_modify(|launchers| {
+            launchers.running -= 1;
+            launchers.unclean |= !self.clean.get();
+        });
+    }
 }
 
 impl Host {
@@ -53,6 +86,7 @@ impl Host {
             gate: Mutex::new(Gate::new(config.patience)),
             changes: watch::Sender::new(0),
             stopped: watch::Sender::new(false),
+            launchers: watch::Sender::default(),
             control: config.control.map(Mutex::new),
             pairing: Pairing::default(),
             authority: Authority::private(http.local_addr()?)?,
@@ -63,7 +97,7 @@ impl Host {
             result = viewer::serve(http, host.clone(), Arc::new(on_link)) => result,
             result = agent::serve(agents, host.clone()) => result,
             () = host.expire_asks() => Ok(()),
-            () = async { host.stopped().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
+            () = async { host.shutdown().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
         };
         let _ = std::fs::remove_file(&config.socket);
         result
@@ -100,6 +134,20 @@ impl Host {
 
     pub(crate) async fn stopped(&self) {
         let _ = self.stopped.subscribe().wait_for(|stopped| *stopped).await;
+    }
+
+    /// Resolves once every launcher has ended its agent, or has had long enough. The answer is
+    /// whether all of them confirmed that nothing is left.
+    pub(crate) async fn shutdown(&self) -> bool {
+        self.stopped().await;
+        let mut launchers = self.launchers.subscribe();
+        let all_ended = timeout(SHUTDOWN_LIMIT, launchers.wait_for(|launchers| launchers.running == 0)).await;
+        all_ended.is_ok_and(|launchers| launchers.is_ok_and(|launchers| !launchers.unclean))
+    }
+
+    pub(crate) fn launcher(&self) -> Launcher<'_> {
+        self.launchers.send_modify(|launchers| launchers.running += 1);
+        Launcher { host: self, clean: Cell::new(false) }
     }
 
     async fn expire_asks(&self) {

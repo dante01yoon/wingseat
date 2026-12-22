@@ -1,6 +1,10 @@
 //! The human's side: serves the page and speaks to the one paired browser over a WebSocket.
 
+use std::io;
+use std::net::SocketAddr;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as Cx, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -11,10 +15,14 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::Listener;
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
-use tokio::time::{Instant as Deadline, sleep_until, timeout};
+use tokio::time::timeout;
 
 use crate::gate::{AskId, Status};
 use crate::host::Host;
@@ -24,6 +32,7 @@ use crate::media::{HostTime, Session};
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The page pings every second. A phone that fell asleep or lost Wi-Fi must not look present.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
+const MAX_CONNECTIONS: usize = 64;
 const MAX_MESSAGE: usize = 64 * 1024;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -60,7 +69,11 @@ enum ToViewer {
     VideoFailed {
         reason: String,
     },
-    Stopped,
+    Stopping,
+    /// `clean` means every launcher confirmed that its agent and its commands are gone.
+    Stopped {
+        clean: bool,
+    },
 }
 
 type OnLink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -79,6 +92,53 @@ impl App {
     }
 }
 
+/// Accepts a limited number of connections at once and hangs up on the rest.
+struct Limited {
+    listener: TcpListener,
+    free: Arc<Semaphore>,
+}
+
+impl Listener for Limited {
+    type Io = Counted;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Counted, SocketAddr) {
+        loop {
+            let (stream, address) = Listener::accept(&mut self.listener).await;
+            if let Ok(permit) = self.free.clone().try_acquire_owned() {
+                return (Counted { stream, _permit: permit }, address);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}
+
+struct Counted {
+    stream: TcpStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Cx, buffer: &mut ReadBuf) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Cx, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Cx) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Cx) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 pub async fn serve(listener: TcpListener, host: Arc<Host>, on_link: OnLink) -> Result<()> {
     let app = App { host, on_link };
     app.show_link();
@@ -92,6 +152,7 @@ pub async fn serve(listener: TcpListener, host: Arc<Host>, on_link: OnLink) -> R
         .route("/ws", get(open_socket))
         .layer(middleware::from_fn_with_state(app.clone(), require_host))
         .with_state(app);
+    let listener = Limited { listener, free: Arc::new(Semaphore::new(MAX_CONNECTIONS)) };
     Ok(axum::serve(listener, router).await?)
 }
 
@@ -156,17 +217,29 @@ impl Drop for Paired {
     }
 }
 
+/// Runs until the viewer leaves, fails, or goes quiet. The silence timer is a future of its own, so
+/// it also fires while a message to the viewer is stuck.
 async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
+    let (heard, pings) = watch::channel(());
+    tokio::select! {
+        result = converse(socket, host, &heard) => result,
+        () = silence(pings) => anyhow::bail!("no sign of life"),
+    }
+}
+
+async fn silence(mut pings: watch::Receiver<()>) {
+    while timeout(SILENCE_LIMIT, pings.changed()).await.is_ok_and(|ping| ping.is_ok()) {}
+}
+
+async fn converse(socket: &mut WebSocket, host: &Host, heard: &watch::Sender<()>) -> Result<()> {
     let mut changes = host.changes();
     // Its own task, so a slow WebSocket cannot stall frames. Dropping the set stops the capture.
     let mut video = JoinSet::new();
-    let mut silent_at = Deadline::now() + SILENCE_LIMIT;
     changes.mark_changed();
     loop {
         tokio::select! {
             message = socket.recv() => {
                 let message = message.context("closed")??;
-                silent_at = Deadline::now() + SILENCE_LIMIT;
                 match parse(message)? {
                     FromViewer::Pair { .. } => anyhow::bail!("already paired"),
                     FromViewer::Offer { sdp } => {
@@ -181,6 +254,7 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                         send(socket, &reply).await?;
                     }
                     FromViewer::Ping { sent } => {
+                        heard.send_replace(());
                         send(socket, &ToViewer::Pong { sent, host_us: HostTime::now().0 }).await?;
                     }
                     FromViewer::Decide { id, allow } => {
@@ -204,8 +278,10 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                 let Err(error) = ended?;
                 send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}") }).await?;
             }
-            _ = host.stopped() => return send(socket, &ToViewer::Stopped).await,
-            _ = sleep_until(silent_at) => anyhow::bail!("no sign of life"),
+            _ = host.stopped() => {
+                send(socket, &ToViewer::Stopping).await?;
+                return send(socket, &ToViewer::Stopped { clean: host.shutdown().await }).await;
+            }
         }
     }
 }

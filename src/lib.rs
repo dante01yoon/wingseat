@@ -3,6 +3,7 @@
 
 pub mod agent;
 mod auth;
+mod card;
 mod claude;
 mod codex;
 pub mod gate;
@@ -12,4 +13,5 @@ pub mod input;
 mod keys;
 pub mod launch;
 pub mod media;
+mod process;
 mod viewer;

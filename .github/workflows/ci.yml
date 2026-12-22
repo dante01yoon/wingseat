@@ -22,7 +22,7 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: node --test web/pure.test.js
+      - run: node --test web/*.test.js
       - run: cargo build --locked --release
   dependencies:
     runs-on: ubuntu-latest

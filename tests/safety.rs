@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::{Error, Message};
 
@@ -148,7 +148,6 @@ async fn malformed_agent_messages_block() {
 
 #[tokio::test]
 async fn malformed_host_replies_block() {
-    use tokio::io::AsyncWriteExt;
     for reply in [
         "",
         "\n",
@@ -311,4 +310,99 @@ async fn stop_blocks_everything_and_ends_the_host() {
     (&mut host.task).await.unwrap().unwrap();
     assert!(host.no_more_links(), "a stopped host does not invite another viewer");
     assert_blocked(hook(&host.socket, "Read").await, "host is not running").await;
+}
+
+#[tokio::test]
+async fn a_file_at_the_socket_path_is_not_ours_to_replace() {
+    let path = fresh_socket();
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "someone's file").unwrap();
+    assert!(wingseat::agent::listen(&path).await.is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), b"someone's file");
+
+    // A socket nobody listens on any more is what a crashed host leaves behind.
+    std::fs::remove_file(&path).unwrap();
+    drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+    // Another test may be starting a process right now, which holds every open socket for a moment.
+    let mut replaced = wingseat::agent::listen(&path).await;
+    for _ in 0..50 {
+        if replaced.is_ok() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        replaced = wingseat::agent::listen(&path).await;
+    }
+    replaced.unwrap();
+}
+
+/// Only pings say that somebody is there. Other messages may come from a script that lost its page.
+#[tokio::test]
+async fn only_pings_keep_a_viewer() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let waiting = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    viewer.send(json!({ "type": "hand_back" })).await;
+    tokio::time::timeout(Duration::from_secs(6), assert_blocked(waiting, "viewer disconnected"))
+        .await
+        .expect("ten seconds count from the last ping");
+}
+
+/// The host is stuck writing to a viewer that stopped reading. Its asks must still be denied.
+#[tokio::test]
+async fn a_viewer_that_stops_reading_is_lost_too() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let input = |bytes| {
+        json!({ "hook_event_name": "PreToolUse", "cwd": "/", "tool_name": "Write",
+            "tool_input": { "content": "x".repeat(bytes) } })
+        .to_string()
+    };
+    let large = hook_with_stdin("claude", &host.socket, &input(900_000)).await;
+    viewer.waiting_ask().await;
+    // Every change sends everything again, which soon fills the buffers in between.
+    for turn in ["take_over", "hand_back"].repeat(20) {
+        viewer.send(json!({ "type": turn })).await;
+    }
+    assert_blocked(large, "viewer disconnected").await;
+}
+
+#[tokio::test]
+async fn too_many_agent_connections_are_hung_up_on() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    host.link().await;
+    let mut held = Vec::new();
+    for _ in 0..wingseat::agent::MAX_CONNECTIONS {
+        let (reply, connection) = agent_line(&host.socket, r#"{"type":"supervise"}"#).await;
+        assert_eq!(reply["type"], "supervising");
+        held.push(connection);
+    }
+    assert_blocked(hook(&host.socket, "Read").await, "could not get an approval").await;
+}
+
+#[tokio::test]
+async fn stop_says_whether_the_agent_is_really_gone() {
+    for (last_word, clean) in [
+        (Some(r#"{"type":"ended","left":0}"#), true),
+        (Some(r#"{"type":"ended","left":2}"#), false),
+        (None, false),
+    ] {
+        let mut host = TestHost::start(PATIENT, None).await;
+        let mut viewer = host.pair().await;
+        let (_, mut launcher) = agent_line(&host.socket, r#"{"type":"supervise"}"#).await;
+        viewer.send(json!({ "type": "stop" })).await;
+        assert_eq!(read_line(&mut launcher).await["type"], "stop");
+        if let Some(last_word) = last_word {
+            launcher.write_all(format!("{last_word}\n").as_bytes()).await.unwrap();
+        }
+        drop(launcher);
+        let stopped = loop {
+            let message = viewer.next().await.unwrap();
+            if message["type"] == "stopped" {
+                break message;
+            }
+        };
+        assert_eq!(stopped["clean"], clean, "{last_word:?}");
+    }
 }
