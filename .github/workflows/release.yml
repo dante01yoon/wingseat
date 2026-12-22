@@ -1,7 +1,9 @@
 name: Release
-# Makes a draft. A person reads it, tries the binary and publishes it.
+# A version tag makes a draft. A person reads it, tries the binary and publishes it.
+# Started by hand, it only builds and packs an unsigned archive to try: no tag, secrets or release.
 on:
   push: { tags: ["v*"] }
+  workflow_dispatch:
 permissions: {}
 concurrency:
   group: release-${{ github.ref }}
@@ -18,22 +20,44 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - name: The tag must match Cargo.toml
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       # No cache: another workflow run could have put something into it.
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
+      - name: The tag must match Cargo.toml
+        id: version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_EVENT_NAME" != push ] || [ "v$version" = "$GITHUB_REF_NAME" ]
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - run: node --test web/*.test.js
       - run: cargo build --locked --release --target aarch64-apple-darwin
+      - name: Pack it, for a dry run
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          mkdir dist
+          cp target/aarch64-apple-darwin/release/wingseat dist/
+          ./scripts/package.sh dist/wingseat "$VERSION"
+          (cd dist && shasum -a 256 -c ./*.sha256)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: dry-run
+          path: dist/*.tar.gz*
+          if-no-files-found: error
+          retention-days: 3
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
         with:
           name: binary
           path: target/aarch64-apple-darwin/release/wingseat
           if-no-files-found: error
           retention-days: 1
   release:
+    if: github.event_name == 'push'
     needs: build
     runs-on: macos-26
     timeout-minutes: 45

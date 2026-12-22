@@ -18,10 +18,13 @@ const WORKERS: usize = 4;
 const STEPS: usize = 80;
 const PATIENCE: u64 = 1000;
 const MOST_ASKS: usize = 32;
+const MOST_BYTES: usize = 1 << 20;
+/// What the gate counts for a call without arguments: "Bash" or "Read", "/" and "null".
+const SMALL: usize = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Event {
-    Ask { routine: bool },
+    Ask { routine: bool, bytes: usize },
     Decide { id: AskId, allow: bool },
     Withdraw(AskId),
     Deliver(AskId),
@@ -66,7 +69,7 @@ fn situation(history: &[Past]) -> (bool, bool) {
 }
 
 fn fate(history: &[Past], asked: usize, id: AskId) -> Fate {
-    let Event::Ask { routine } = history[asked].event else { unreachable!() };
+    let Event::Ask { routine, .. } = history[asked].event else { unreachable!() };
     let (watched, mut paused) = situation(&history[..asked]);
     if !watched {
         return Fate::Over;
@@ -141,6 +144,8 @@ fn session(seed: u64, tally: &mut Tally) {
     let mut last_id: AskId = 0;
     // Some sessions flood the gate with questions, the rest look like an ordinary one.
     let flood = dice.roll(8) == 0;
+    // A few make large ones, of which exactly four quarters fit.
+    let heavy = dice.roll(32) == 0;
 
     for _ in 0..STEPS {
         // Often no time at all, often exactly the limit.
@@ -150,7 +155,11 @@ fn session(seed: u64, tally: &mut Tally) {
         let reach = [4, 6, 40][dice.roll(3) as usize];
         let some_id = (last_id + 2).saturating_sub(dice.roll(reach));
         let event = match dice.roll(if flood { 80 } else { 40 }) {
-            0..=7 | 40.. => Event::Ask { routine: dice.roll(4) == 0 },
+            0..=7 | 40.. => {
+                let quarters = if heavy { dice.roll(4) as usize } else { 0 };
+                let bytes = if quarters == 0 { SMALL } else { quarters * MOST_BYTES / 4 };
+                Event::Ask { routine: dice.roll(4) == 0, bytes }
+            }
             8..=17 => Event::Decide { id: some_id, allow: dice.roll(4) != 0 },
             18..=24 => match hooks.iter().find(|hook| hook.told_to_run) {
                 Some(hook) => Event::Deliver(hook.id),
@@ -164,13 +173,21 @@ fn session(seed: u64, tally: &mut Tally) {
             37 if dice.roll(8) == 0 => Event::Stop,
             _ => Event::Tick,
         };
-        let waiting = |history: &[Past]| {
-            hooks.iter().filter(|hook| fate(history, hook.asked, hook.id) == Fate::Waiting).count()
+        let is_too_much = |history: &[Past], bytes: usize| {
+            let waiting = hooks.iter().filter(|hook| fate(history, hook.asked, hook.id) == Fate::Waiting);
+            let sizes = waiting.map(|hook| match history[hook.asked].event {
+                Event::Ask { bytes, .. } => bytes,
+                _ => unreachable!(),
+            });
+            let sizes: Vec<_> = sizes.collect();
+            sizes.len() >= MOST_ASKS || sizes.iter().sum::<usize>() + bytes > MOST_BYTES
         };
         let (watched, paused) = situation(&history);
-        let full = matches!(event, Event::Ask { .. }) && {
+        let full = if let Event::Ask { bytes, .. } = event {
             history.push(Past { at: now, event: Event::Tick });
-            waiting(&history) >= MOST_ASKS
+            is_too_much(&history, bytes)
+        } else {
+            false
         };
         history.push(Past { at: now, event });
         let context = |history: &[Past]| {
@@ -180,7 +197,7 @@ fn session(seed: u64, tally: &mut Tally) {
         };
 
         match event {
-            Event::Ask { routine } => {
+            Event::Ask { routine, bytes } => {
                 // A real host ticks four times a second, so what is late is gone by now.
                 gate.expire(clock);
                 tally.asks += 1;
@@ -190,7 +207,8 @@ fn session(seed: u64, tally: &mut Tally) {
                     vendor: Vendor::Claude,
                     purpose: Purpose::Run,
                     tool: tool.into(),
-                    input: Value::Null,
+                    // A string of its own length, two quotes, and the other five characters.
+                    input: if bytes == SMALL { Value::Null } else { "x".repeat(bytes - 7).into() },
                     cwd: "/".into(),
                 };
                 match gate.ask(call, tx, clock) {

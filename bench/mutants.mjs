@@ -30,6 +30,9 @@ const MUTANTS = [
   ["stop pauses instead", "self.end(State::Stopped, STOPPED);", "self.end(State::Unwatched { next_turn: Turn::Agent }, STOPPED);"],
   ["ids are reused", "self.next_id += 1;", "self.next_id = asks.len() as AskId + 2;"],
   ["asks have no limit", "if asks.len() >= MAX_ASKS", "if false && asks.len() >= MAX_ASKS"],
+  ["asks have no size limit", "+ bytes > MAX_WAITING_BYTES", "+ bytes > usize::MAX"],
+  ["the size limit is a quarter", "const MAX_WAITING_BYTES: usize = 1024 * 1024;", "const MAX_WAITING_BYTES: usize = 256 * 1024;"],
+  ["the size limit is one byte less", "+ bytes > MAX_WAITING_BYTES", "+ bytes >= MAX_WAITING_BYTES"],
   ["everything is routine", "call.purpose == Purpose::Run &&", "call.purpose == Purpose::Run ||"],
   ["without a viewer everything passes", "State::Unwatched { .. } => ask.answer(NO_VIEWER)", "State::Unwatched { .. } => ask.answer(Verdict::Pass)"],
 ];
