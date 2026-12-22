@@ -66,7 +66,7 @@ npm --prefix bench install
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
 node bench/phone.mjs             # touch, two-tap approval, reconnecting, in a pretend iPhone
 node bench/reload.mjs            # what a reload does; --view on another device
-node bench/mutants.mjs           # breaks the gate and the viewer checks in 42 ways; a test must notice each
+node bench/mutants.mjs           # breaks the gate and the viewer checks in 45 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle

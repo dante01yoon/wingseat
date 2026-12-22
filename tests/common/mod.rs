@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Once};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -213,7 +213,14 @@ pub async fn next_link(lines: &mut Lines<BufReader<ChildStdout>>) -> Link {
     Link::parse(&timeout(SOON, lines.next_line()).await.expect("a pairing link").unwrap().unwrap())
 }
 
+/// Every test starts here.
 pub fn fresh_socket() -> PathBuf {
+    // macOS checks a new binary when it first runs, one binary after another. After a build that can
+    // take longer than the tests wait, so let it happen before anything is timed.
+    static CHECKED: Once = Once::new();
+    CHECKED.call_once(|| {
+        assert!(std::process::Command::new(WINGSEAT).arg("--help").output().unwrap().status.success())
+    });
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = format!("wingseat-test-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
     std::env::temp_dir().join(name).join("agent.sock")

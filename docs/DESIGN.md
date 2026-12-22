@@ -19,7 +19,7 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 `Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 16 ways to break the checks on who may act and see, for the unit tests.
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 19 ways to break the checks on who may act and see, for the unit tests.
 
 ## Why a PreToolUse command hook
 
@@ -86,9 +86,11 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 
 The seat and the gate have a lock each, always taken in that order. The mouse and keyboard are behind the gate's lock. Admitting a viewer and forgetting devices hold both locks, so nothing happens between the two halves of a revocation.
 
-The gate numbers its viewers. A connection can do something only through `Host::as_viewer`, which takes both locks, checks the number, and lends out the actions: decide, take over, hand back, input, stop, forget. The gate and the input are private to `src/host.rs`, so a message handler that skips the check does not compile. When the human's turn ends for any reason, all keys and buttons are let go under the same lock, before a next viewer can press one.
+The host numbers its viewers. A connection can do something only through `Host::as_viewer`, which takes both locks, checks the number, and lends out the actions: decide, take over, hand back, input, stop, forget. The gate and the input are private to `src/host.rs`, so a message handler that skips the check does not compile. When the human's turn ends for any reason, all keys and buttons are let go under the same lock, before a next viewer can press one.
 
-Two things cannot wait for the locks. A long paste holds them itself, and the video should not contend for them. Both read `Host::present` instead, an atomic that names the viewer. Ctrl-\ first writes there that a revocation is under way, and only then takes the locks. A paste reads it before every keystroke, and the video before every packet. So Ctrl-\ waits for one keystroke at most, a press and its release, plus letting go of what is held.
+Two things cannot wait for the locks. A long paste holds them itself, and the video should not contend for them. So the check itself needs no lock. `Host::is_present` reads two atomics: who the viewer is, and how many revocations are pending. Only Ctrl-\ writes the second. It counts itself in before it waits for the locks, and out once everything is forgotten. Until then nobody is present, whoever leaves, comes back or pairs meanwhile, and whoever takes the gate's lock drops what was allowed.
+
+`Host::as_viewer` and the status use the same check under the lock, a paste before every keystroke, and the video before every packet. So Ctrl-\ waits for one keystroke at most, a press and its release, plus letting go of what is held.
 
 A replaced tab does not try again by itself. Two live tabs would then take the seat from each other forever. It keeps its secret and asks for a reload, or for a new link where a reload would not work.
 

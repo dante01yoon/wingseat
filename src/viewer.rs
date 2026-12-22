@@ -28,8 +28,8 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::auth::{Arrival, DeviceId, DeviceStatus, WayBack};
-use crate::gate::{AskId, Status, ViewerId};
-use crate::host::{Host, Viewing};
+use crate::gate::{AskId, Status};
+use crate::host::{Host, ViewerId, Viewing};
 use crate::input::InputEvent;
 use crate::log::Entry;
 use crate::media::{HostTime, Session};

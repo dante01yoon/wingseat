@@ -82,9 +82,6 @@ pub struct ToolCall {
 
 pub type AskId = u64;
 
-/// One stay of one viewer. A connection that has been replaced or revoked holds an old one.
-pub type ViewerId = u64;
-
 /// Who may act right now. One value, so "the human is typing while the agent runs" cannot exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -125,8 +122,6 @@ impl Ask {
 pub struct Gate {
     state: State,
     next_id: AskId,
-    /// The present or latest viewer. Never reused.
-    viewer: ViewerId,
     patience: Duration,
 }
 
@@ -152,7 +147,7 @@ pub struct AskStatus {
 impl Gate {
     /// `patience` is how long an ask waits for a human before it is denied.
     pub fn new(patience: Duration) -> Self {
-        Self { state: State::Unwatched { next_turn: Turn::Agent }, next_id: 1, viewer: 0, patience }
+        Self { state: State::Unwatched { next_turn: Turn::Agent }, next_id: 1, patience }
     }
 
     /// An agent wants to run a tool. Returns the id of the ask if it has to wait.
@@ -230,17 +225,10 @@ impl Gate {
         asks.len() < before
     }
 
-    /// Returns who the viewer is from now on.
-    pub fn viewer_paired(&mut self) -> ViewerId {
+    pub fn viewer_paired(&mut self) {
         if let State::Unwatched { next_turn: turn } = self.state {
-            self.viewer += 1;
             self.state = State::Watched { turn, asks: BTreeMap::new(), allowed: BTreeSet::new() };
         }
-        self.viewer
-    }
-
-    pub fn is_watched_by(&self, viewer: ViewerId) -> bool {
-        matches!(self.state, State::Watched { .. }) && self.viewer == viewer
     }
 
     pub fn viewer_lost(&mut self) {

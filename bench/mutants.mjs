@@ -37,27 +37,26 @@ const GATE = [
   ["without a viewer everything passes", "State::Unwatched { .. } => ask.answer(NO_VIEWER)", "State::Unwatched { .. } => ask.answer(Verdict::Pass)"],
 ];
 
-/** For the unit tests, in src/gate.rs: whose connection it is. */
-const VIEWER = [
-  ["any connection is the viewer", "State::Watched { .. }) && self.viewer == viewer", "State::Watched { .. }) && (viewer, true).1"],
-  ["a number is enough without a session", "matches!(self.state, State::Watched { .. }) && self.viewer == viewer", "self.viewer == viewer"],
-  ["the next viewer gets the old number", "self.viewer += 1;", ""],
-];
-
-/** The same, in src/host.rs. */
+/** For the unit tests, in src/host.rs: whose connection it is. */
 const HOST = [
-  ["nobody checks who acts", "if !reins.gate.is_watched_by(viewer) {", "if false && !reins.gate.is_watched_by(viewer) {"],
+  ["nobody checks who acts", "if !self.is_present(viewer) {", "if false && !self.is_present(viewer) {"],
+  ["any connection is the viewer", "&& self.present.load(Ordering::SeqCst) == viewer", "&& (viewer, true).1"],
+  ["a pending revoke does not count", "!self.is_revoking() && self.present", "self.present"],
+  ["an allow is delivered while a revoke is pending", "if self.is_revoking() {", "if false && self.is_revoking() {"],
+  ["the next viewer gets the old number", "reins.latest += 1;", "reins.latest = 1;"],
+  ["the status is for anyone", "self.is_present(viewer).then(", "(viewer, true).1.then("],
   ["input needs no turn", "\n            && self.reins.gate.is_humans_turn()", ""],
   ["keys stay down", "control.release_all();", "let _ = control;"],
-  ["forgetting everyone leaves the viewer in charge", "forget(seat);\n            self.lose_viewer(reins);", "forget(seat);\n            let _ = reins;"],
+  ["forgetting everyone leaves the viewer in charge", "self.lose_viewer(reins);\n            self.pending", "let _ = reins;\n            self.pending"],
   ["forgetting itself leaves the viewer in charge", "self.host.lose_viewer(self.reins);", ""],
   ["a viewer that left stays in charge", "self.lose_viewer(reins);\n            seat.stand_up", "let _ = reins;\n            seat.stand_up"],
   ["a link is shown while the seat is taken", "(!seat.is_taken()).then(", "(seat.is_taken() || true).then("],
   ["a taken seat costs a token", "if !seat.is_taken() && self", "if self"],
-  ["a revoke waits for the paste", "self.present.store(REVOKING, Ordering::SeqCst);", ""],
+  ["a revoke waits for the paste", "self.request_revoke();\n        self.complete_revoke(Seat::forget_all);", "self.complete_revoke(|seat| { self.request_revoke(); seat.forget_all() });"],
   ["a paste does not notice the revoke", "&|| self.host.is_present(self.viewer)", "&|| true"],
   ["a lost viewer stays present", "self.present.store(NOBODY, Ordering::SeqCst);", ""],
-  ["a newcomer hides the revoke", "let _ = self.present.compare_exchange(NOBODY, viewer, Ordering::SeqCst, Ordering::SeqCst);", "self.present.store(viewer, Ordering::SeqCst);"],
+  ["leaving ends a pending revoke", "self.present.store(NOBODY, Ordering::SeqCst);", "self.present.store(NOBODY, Ordering::SeqCst);\n        self.pending_revokes.store(0, Ordering::SeqCst);"],
+  ["one revoke ends all pending ones", "self.pending_revokes.fetch_sub(1, Ordering::SeqCst);", "self.pending_revokes.store(0, Ordering::SeqCst);"],
 ];
 
 /** The same, in src/media/session.rs. */
@@ -65,7 +64,6 @@ const VIDEO = [["the video outlives the viewer", "Output::Transmit(_) if !is_all
 
 const RUNS = [
   ["src/gate.rs", ["--test", "random"], GATE],
-  ["src/gate.rs", ["--lib"], VIEWER],
   ["src/host.rs", ["--lib"], HOST],
   ["src/media/session.rs", ["--lib"], VIDEO],
 ];
