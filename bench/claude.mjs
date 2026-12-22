@@ -91,6 +91,17 @@ await Promise.all([
     assert.ok(existsSync(victim), "a crashed host blocks the command");
     assert.match(output, /host is gone/);
   }),
+  scenario("pause", (file) => `Read ${file} with the Read tool and repeat its contents.`, DESKTOP,
+    async ({ page, exited }) => {
+      await page.click("#turn");
+      await page.waitForSelector("article");
+      const early = await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 3000, "held"))]);
+      assert.equal(early, "held", "even reading a file waits while the human has the turn");
+      await page.click("#turn");
+      const { code, output } = await exited;
+      assert.equal(code, 0, output);
+      assert.match(output, /temporary file/);
+    }),
   scenario("stop", () => "Run exactly this command with the Bash tool, in the foreground: sleep 4321", DESKTOP,
     async ({ page, press, exited }) => {
       const sleeping = () => {
