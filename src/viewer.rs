@@ -260,7 +260,7 @@ async fn converse(socket: &mut WebSocket, host: &Host, heard: &watch::Sender<()>
                     FromViewer::Decide { id, allow } => {
                         host.gate(|gate| gate.decide(id, allow, Instant::now()));
                     }
-                    FromViewer::TakeOver => host.gate(|gate| gate.take_over()),
+                    FromViewer::TakeOver => host.gate(|gate| gate.take_over(Instant::now())),
                     FromViewer::HandBack => {
                         release_input(host);
                         host.gate(|gate| gate.hand_back(Instant::now()));

@@ -188,7 +188,8 @@ impl Gate {
         }
     }
 
-    /// The human answered. An allow counts once it is [delivered](Self::deliver). Stale ids are ignored, and nothing is allowed while the agent is paused.
+    /// The human answered. An allow counts once it is [delivered](Self::deliver). Stale ids are
+    /// ignored, and nothing is allowed while the agent is paused.
     pub fn decide(&mut self, id: AskId, allow: bool, now: Instant) {
         self.expire(now);
         let State::Watched { turn, asks, allowed } = &mut self.state else { return };
@@ -232,8 +233,9 @@ impl Gate {
         self.end(State::Stopped, STOPPED);
     }
 
-    /// Pauses the agent: from here every tool call waits, routine ones too.
-    pub fn take_over(&mut self) {
+    /// Pauses the agent: from here every tool call waits, routine ones too. Revives no late ask.
+    pub fn take_over(&mut self, now: Instant) {
+        self.expire(now);
         if let State::Watched { turn, allowed, .. } = &mut self.state {
             *turn = Turn::Human;
             allowed.clear();
@@ -399,7 +401,7 @@ mod tests {
     fn the_humans_turn_holds_every_call_and_blocks_allow() {
         let mut b = Bench::watched();
         let (risky, mut risky_rx) = b.risky();
-        b.gate.take_over();
+        b.gate.take_over(b.now);
         let (_, mut read_rx) = b.ask("Read");
         b.gate.decide(risky, true, b.now);
         b.gate.expire(b.now + PATIENCE * 2);
@@ -417,7 +419,7 @@ mod tests {
     fn deny_works_during_the_humans_turn() {
         let mut b = Bench::watched();
         let (id, mut rx) = b.risky();
-        b.gate.take_over();
+        b.gate.take_over(b.now);
         b.gate.decide(id, false, b.now);
         assert_eq!(rx.try_recv(), Ok(REFUSED));
     }
@@ -425,10 +427,15 @@ mod tests {
     #[test]
     fn an_allow_that_was_not_delivered_yet_can_still_be_revoked() {
         type Change = fn(&mut Gate);
-        let revoking: [Change; 4] = [Gate::take_over, Gate::stop, Gate::viewer_lost, |gate| {
-            gate.viewer_lost();
-            gate.viewer_paired();
-        }];
+        let revoking: [Change; 4] = [
+            |gate| gate.take_over(Instant::now()),
+            Gate::stop,
+            Gate::viewer_lost,
+            |gate| {
+                gate.viewer_lost();
+                gate.viewer_paired();
+            },
+        ];
         for change in revoking {
             let mut b = Bench::watched();
             let (id, _rx) = b.risky();
