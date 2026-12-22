@@ -11,7 +11,7 @@ Taken on 2026-12-22 on a Mac Studio (M4 Max, macOS 26.5) with a 1920x1080, 100 H
 | MacBook Air on the LAN, headless | test pattern | 397 | 26.5 | **38.9 ms** | 87.9 ms | 138 ms | ±2.6 ms |
 | MacBook Air over Tailscale, headless | test pattern | 374 | 24.9 | 29.5 ms | 95.8 ms | 114.3 ms | ±3.7 ms |
 
-Each row is one 15 second run after a 3 second warm-up. They do not show how much runs differ.
+Each row is one 15 second run after a 3 second warm-up. They do not show how much runs differ. The runs used commit `69d0431`. Later commits changed how a lost picture is reported, not how frames are captured, encoded or sent.
 
 **The Air rows are weaker evidence.** We ran headless Chrome to leave the person using the Air alone. It drew at only 26 to 33 Hz and dropped more than half of the frames, which probably explains the high p95. A visible window and a real iPhone are still to be measured.
 
@@ -21,7 +21,7 @@ Each row is one 15 second run after a 3 second warm-up. They do not show how muc
 2. The page reads the timestamp back with `requestVideoFrameCallback` and compares it with `expectedDisplayTime`.
 3. The page estimates the offset between the two clocks from the fastest WebSocket round trip. Half of that round trip is the largest possible error.
 
-As a check, the test pattern draws its capture time into the picture. In the spike, reading it back from the pixels agreed with the RTP timestamp to about 0.02 ms.
+As a check, the test pattern draws its capture time into the picture. In the spike we printed ten samples. Nine agreed with the RTP timestamp to about 0.02 ms. One was 18 ms off, about one frame, probably because the video had moved on before we read the pixels.
 
 ScreenCaptureKit stamps a frame with the time the Mac's own display will show it, a median of 5 ms after we already have the frame. Counting from there would hide those milliseconds. The host uses whichever is earlier, that stamp or the arrival.
 
