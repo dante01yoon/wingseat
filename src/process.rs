@@ -25,7 +25,8 @@ struct Process {
     started_us: u64,
 }
 
-/// The start time of another user's process.
+/// The start time of another user's process. It says nothing about who that is, so such a process is
+/// only ever counted: never signalled, and no proof that its children are ours.
 const UNKNOWN: u64 = 0;
 
 #[derive(Debug, Clone, Copy)]
@@ -36,10 +37,10 @@ struct Entry {
 }
 
 impl Process {
+    /// An error if we cannot tell.
     fn is_alive(self) -> io::Result<bool> {
         match look_up(self.pid)? {
-            // It may have become another user's since we met it, or its id was reused by one.
-            Some(found) if found.process.started_us == UNKNOWN && self.started_us != UNKNOWN => {
+            Some(found) if [self.started_us, found.process.started_us].contains(&UNKNOWN) => {
                 Err(io::ErrorKind::PermissionDenied.into())
             }
             found => Ok(found.is_some_and(|entry| entry.process == self)),
@@ -153,7 +154,11 @@ impl Family {
 
     fn find_new(&self, table: &[Entry]) -> Vec<Entry> {
         let is_ours = |entry: &Entry| {
-            table.iter().any(|parent| parent.process.pid == entry.parent && self.has(parent.process))
+            table.iter().any(|parent| {
+                parent.process.pid == entry.parent
+                    && parent.process.started_us != UNKNOWN
+                    && self.has(parent.process)
+            })
         };
         table.iter().filter(|entry| !self.has(entry.process) && is_ours(entry)).copied().collect()
     }
@@ -324,9 +329,26 @@ mod tests {
     fn another_users_process_is_seen_too() {
         let launchd = look_up(1).unwrap().unwrap();
         assert_eq!((launchd.process.started_us, launchd.parent), (UNKNOWN, 0));
-        assert!(launchd.process.is_alive().unwrap());
-        assert!(Process { started_us: 5, ..launchd.process }.may_be_alive(), "a child that became root");
         assert!(table(all_pids(), look_up).1, "nothing else goes wrong on a healthy Mac");
+    }
+
+    /// Its id may have been reused, and nothing would show that.
+    #[test]
+    fn a_process_of_unknown_identity_is_counted_and_never_signalled() {
+        let launchd = look_up(1).unwrap().unwrap().process;
+        let became_ours = Process { pid: std::process::id() as i32, started_us: UNKNOWN };
+        for unknown in [launchd, Process { started_us: 5, ..launchd }, became_ours] {
+            // `signal` needs a clear yes.
+            assert!(unknown.is_alive().is_err(), "{unknown:?}");
+            assert!(unknown.may_be_alive());
+        }
+
+        let root = Process { pid: 0, started_us: u64::MAX };
+        let mut family =
+            Family { root, children: [launchd].into(), groups: BTreeSet::new(), is_unsure: false };
+        assert_eq!(family.left(), 1);
+        family.look();
+        assert_eq!(family.children, [launchd].into(), "launchd's children are not taken for ours");
     }
 
     #[test]
