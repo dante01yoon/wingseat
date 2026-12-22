@@ -189,7 +189,7 @@ async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
     let link = host.link().await;
     let mut viewer = link.connect_properly().await;
     let welcome = viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap();
-    assert_eq!((&welcome["type"], &welcome["keep"]), (&json!("welcome"), &json!("while_open")));
+    assert_eq!(welcome["type"], "welcome");
     let back = json!({ "type": "return", "secret": welcome["secret"] });
     viewer.send(json!({ "type": "take_over" })).await;
     let waiting = hook(&host.socket, "Bash").await;
@@ -500,12 +500,16 @@ async fn stop_says_whether_the_agent_is_really_gone() {
             launcher.write_all(format!("{last_word}\n").as_bytes()).await.unwrap();
         }
         drop(launcher);
-        let stopped = loop {
-            let message = viewer.next().await.unwrap();
-            if message["type"] == "stopped" {
-                break message;
-            }
-        };
-        assert_eq!(stopped["clean"], clean, "{last_word:?}");
+        assert_eq!(viewer.until("stopped").await["clean"], clean, "{last_word:?}");
     }
+}
+
+/// Ctrl-Z suspends the launcher together with the agent.
+#[tokio::test]
+async fn a_launcher_that_does_not_answer_makes_stop_unconfirmed() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let (_, _suspended) = agent_line(&host.socket, r#"{"type":"supervise"}"#).await;
+    viewer.send(json!({ "type": "stop" })).await;
+    assert_eq!(viewer.until("stopped").await["clean"], false);
 }

@@ -1,7 +1,7 @@
 //! The host process: owns the gate and connects the viewer and agent channels to it.
 
 use std::cell::Cell;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -156,10 +156,10 @@ impl Host {
 
     /// Lets a known device sit down. It replaces its own earlier connection, never another device's.
     /// Its secret is checked anew at the moment it gets the seat.
-    pub(crate) async fn come_back(&self, secret: &str) -> Arrival {
+    pub(crate) async fn come_back(&self, secret: &str, from: Option<IpAddr>) -> Arrival {
         let mut seat = self.seat.subscribe();
         loop {
-            match self.seat(|seat| seat.come_back(secret, Instant::now())) {
+            match self.seat(|seat| seat.come_back(secret, from, Instant::now())) {
                 Arrival::Wait => drop(seat.wait_for(|seat| !seat.is_taken()).await),
                 arrival => return arrival,
             }

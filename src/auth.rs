@@ -63,6 +63,7 @@ const FORGET_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 struct Device {
     id: DeviceId,
     name: &'static str,
+    address: IpAddr,
     secret: Token,
     seen: Instant,
 }
@@ -106,25 +107,31 @@ pub enum Arrival {
 
 impl Seat {
     /// For a browser that has just redeemed the pairing token.
-    pub fn pair(&mut self, user_agent: &str, now: Instant) -> Arrival {
+    pub fn pair(&mut self, user_agent: &str, from: IpAddr, now: Instant) -> Arrival {
         if self.is_taken() {
             return Arrival::Busy;
         }
         self.last_id += 1;
         let (id, name) = (self.last_id, device_name(user_agent));
-        self.devices.push(Device { id, name, secret: Token::random(), seen: now });
+        self.devices.push(Device { id, name, address: from, secret: Token::random(), seen: now });
         self.sit(id)
     }
 
-    /// For a browser that has paired before.
-    pub fn come_back(&mut self, presented: &str, now: Instant) -> Arrival {
+    /// For a browser that has paired before. `from` is its address, if nobody on the way there can
+    /// read what we send. Any other secret that arrives has been exposed, and becomes worthless.
+    pub fn come_back(&mut self, presented: &str, from: Option<IpAddr>, now: Instant) -> Arrival {
         self.expire(now);
-        let Some(device) = self.devices.iter().find(|device| device.secret.is(presented)) else {
+        let Some(device) = self.devices.iter_mut().find(|device| device.secret.is(presented)) else {
             return Arrival::Unknown;
         };
+        if Some(device.address) != from {
+            device.secret = Token::random();
+            return Arrival::Unknown;
+        }
+        let id = device.id;
         match self.taken_by {
-            None => self.sit(device.id),
-            Some(sitting) if sitting == device.id => {
+            None => self.sit(id),
+            Some(sitting) if sitting == id => {
                 self.wanted_back = true;
                 Arrival::Wait
             }
@@ -198,18 +205,6 @@ fn device_name(user_agent: &str) -> &'static str {
     names.iter().find(|(hint, _)| user_agent.contains(hint)).map_or("Unknown device", |(_, name)| name)
 }
 
-/// Where a browser may keep the secret that lets it come back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Keep {
-    /// Not at all. Anyone could have read it on the way.
-    Nowhere,
-    /// In the page's memory. Browsers store more than that in files the agent can read.
-    WhileOpen,
-    /// In the tab's storage, on another device in our tailnet.
-    AcrossReloads,
-}
-
 /// The address the viewer's browser must be talking to.
 ///
 /// A page on another site can make a browser send requests here, and DNS rebinding can make them
@@ -232,12 +227,10 @@ impl Authority {
         self.0.ip()
     }
 
-    pub async fn keep(&self, viewer: IpAddr) -> Keep {
-        match self.ip() {
-            ip if ip == viewer => Keep::WhileOpen,
-            ip if tailscale::connects(ip, viewer).await => Keep::AcrossReloads,
-            _ => Keep::Nowhere,
-        }
+    /// Whether nobody on the way can read what we and this viewer send: it is on this Mac, or
+    /// Tailscale vouches for it.
+    pub async fn is_safe_from(&self, viewer: IpAddr) -> bool {
+        self.ip() == viewer || is_tailscale(viewer) && tailscale::connects(self.ip(), viewer).await
     }
 
     pub fn allows_host(&self, headers: &HeaderMap) -> bool {
@@ -289,6 +282,7 @@ fn is_tailscale(ip: IpAddr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::Ipv4Addr;
 
     #[test]
     fn a_token_pairs_once() {
@@ -311,8 +305,10 @@ mod tests {
         assert!(pairing.redeem(&new));
     }
 
+    const HOME: IpAddr = IpAddr::V4(Ipv4Addr::new(100, 64, 0, 1));
+
     fn paired(seat: &mut Seat, user_agent: &str, now: Instant) -> (DeviceId, String) {
-        let Arrival::Seated(id) = seat.pair(user_agent, now) else { panic!("the seat was taken") };
+        let Arrival::Seated(id) = seat.pair(user_agent, HOME, now) else { panic!("the seat was taken") };
         (id, seat.secret().unwrap())
     }
 
@@ -321,21 +317,21 @@ mod tests {
         let (mut seat, now) = (Seat::default(), Instant::now());
         let (phone, secret) = paired(&mut seat, "Mozilla/5.0 (iPhone; ...", now);
         assert_eq!(seat.watching(), Some(DeviceStatus { id: phone, name: "iPhone" }));
-        assert_eq!(seat.pair("another", now), Arrival::Busy);
+        assert_eq!(seat.pair("another", HOME, now), Arrival::Busy);
         assert_eq!(seat.list(now).len(), 1, "who found the seat taken did not pair");
         seat.stand_up(now);
         let (other, other_secret) = paired(&mut seat, "<b>evil</b>", now);
         assert_ne!(secret, other_secret);
         assert_eq!(seat.watching().unwrap().name, "Unknown device");
-        assert_eq!(seat.come_back(&secret, now), Arrival::Busy);
+        assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Busy);
         seat.stand_up(now);
         for wrong in ["", &secret[..42]] {
-            assert_eq!(seat.come_back(wrong, now), Arrival::Unknown);
+            assert_eq!(seat.come_back(wrong, Some(HOME), now), Arrival::Unknown);
         }
-        assert_eq!(seat.come_back(&secret, now), Arrival::Seated(phone));
+        assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Seated(phone));
         seat.stand_up(now);
         seat.forget(phone);
-        assert_eq!(seat.come_back(&secret, now), Arrival::Unknown);
+        assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Unknown);
         assert!(paired(&mut seat, "iPhone", now).0 > other, "ids are not reused");
     }
 
@@ -343,11 +339,11 @@ mod tests {
     fn a_device_forgotten_while_it_waits_for_the_seat_does_not_get_it() {
         let (mut seat, now) = (Seat::default(), Instant::now());
         let (phone, secret) = paired(&mut seat, "iPhone", now);
-        assert_eq!(seat.come_back(&secret, now), Arrival::Wait);
+        assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Wait);
         assert!(seat.is_wanted_back());
         seat.forget(phone);
         seat.stand_up(now);
-        assert_eq!(seat.come_back(&secret, now), Arrival::Unknown);
+        assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Unknown);
         assert!(!seat.is_taken());
     }
 
@@ -359,23 +355,38 @@ mod tests {
         assert_eq!(seat.list(left).len(), 1, "it is watching");
         seat.stand_up(left);
         assert_eq!(seat.list(left + FORGET_AFTER / 2).len(), 1);
-        assert_eq!(seat.come_back(&secret, left + FORGET_AFTER / 2), Arrival::Seated(phone));
+        assert_eq!(seat.come_back(&secret, Some(HOME), left + FORGET_AFTER / 2), Arrival::Seated(phone));
         seat.stand_up(left);
         assert!(seat.list(left + FORGET_AFTER).is_empty(), "it need not try to come back first");
-        assert_eq!(seat.come_back(&secret, left), Arrival::Unknown);
+        assert_eq!(seat.come_back(&secret, Some(HOME), left), Arrival::Unknown);
+    }
+
+    #[test]
+    fn a_secret_that_was_exposed_is_worthless() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        for from in [None, Some(IpAddr::V4(Ipv4Addr::new(100, 64, 0, 2)))] {
+            let (_, secret) = paired(&mut seat, "iPhone", now);
+            seat.stand_up(now);
+            let (other, other_secret) = paired(&mut seat, "iPad", now);
+            seat.stand_up(now);
+            assert_eq!(seat.come_back(&secret, from, now), Arrival::Unknown);
+            assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Unknown);
+            assert_eq!(seat.come_back(&other_secret, Some(HOME), now), Arrival::Seated(other));
+            seat.stand_up(now);
+        }
     }
 
     #[tokio::test]
-    async fn an_address_alone_never_earns_a_lasting_secret() {
+    async fn an_address_alone_is_never_safe() {
         for (listen, viewer, expected) in [
-            ("127.0.0.1", "127.0.0.1", Keep::WhileOpen),
-            ("192.168.0.5", "192.168.0.5", Keep::WhileOpen),
-            ("192.168.0.5", "192.168.0.9", Keep::Nowhere),
+            ("127.0.0.1", "127.0.0.1", true),
+            ("192.168.0.5", "192.168.0.5", true),
+            ("192.168.0.5", "192.168.0.9", false),
             // In Tailscale's range, but not addresses that a tailscaled here would know.
-            ("100.127.255.253", "100.127.255.254", Keep::Nowhere),
+            ("100.127.255.253", "100.127.255.254", false),
         ] {
             let authority = Authority::private(SocketAddr::new(listen.parse().unwrap(), 80)).unwrap();
-            assert_eq!(authority.keep(viewer.parse().unwrap()).await, expected, "{listen} {viewer}");
+            assert_eq!(authority.is_safe_from(viewer.parse().unwrap()).await, expected, "{listen} {viewer}");
         }
     }
 

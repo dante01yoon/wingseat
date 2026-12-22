@@ -25,7 +25,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::auth::{Arrival, DeviceId, DeviceStatus, Keep};
+use crate::auth::{Arrival, DeviceId, DeviceStatus};
 use crate::gate::{AskId, Status};
 use crate::host::Host;
 use crate::input::InputEvent;
@@ -78,14 +78,18 @@ enum FromViewer {
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ToViewer {
-    /// The first message to an accepted viewer.
+    /// Comes before the viewer's first message, so that a page never shows its secret on a connection
+    /// that others may read.
+    Hello {
+        can_return: bool,
+    },
+    /// To an accepted viewer.
     Welcome {
         device: DeviceId,
-        /// What to `Return` with, and where it may be kept.
+        /// What to `Return` with. The page keeps it in memory only. Without it there is no way back.
         secret: Option<String>,
-        keep: Keep,
     },
-    /// The first and only message to a device that cannot return.
+    /// The last message to a device that cannot return.
     Refused {
         /// Someone else is watching. Otherwise the device is unknown and needs a new link.
         busy: bool,
@@ -253,13 +257,15 @@ async fn open_socket(
 
 async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &HeaderMap) -> Option<Paired> {
     let host = &app.host;
+    let is_safe = host.authority.is_safe_from(peer).await;
+    send(socket, &ToViewer::Hello { can_return: is_safe }).await.ok()?;
     let first = timeout(PAIRING_TIMEOUT, socket.recv()).await.ok()??.ok()?;
     let arrival = match parse(first).ok()? {
         FromViewer::Pair { token } if host.pairing.redeem(&token) => {
             let user_agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok());
-            host.seat(|seat| seat.pair(user_agent.unwrap_or_default(), Instant::now()))
+            host.seat(|seat| seat.pair(user_agent.unwrap_or_default(), peer, Instant::now()))
         }
-        FromViewer::Return { secret } => host.come_back(&secret).await,
+        FromViewer::Return { secret } => host.come_back(&secret, is_safe.then_some(peer)).await,
         _ => return None,
     };
     let Arrival::Seated(device) = arrival else {
@@ -267,9 +273,8 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
         return None;
     };
     let paired = Paired::new(app, device);
-    let keep = host.authority.keep(peer).await;
-    let secret = host.seat(|seat| seat.secret()).filter(|_| keep != Keep::Nowhere);
-    send(socket, &ToViewer::Welcome { device, secret, keep }).await.ok()?;
+    let secret = host.seat(|seat| seat.secret()).filter(|_| is_safe);
+    send(socket, &ToViewer::Welcome { device, secret }).await.ok()?;
     Some(paired)
 }
 

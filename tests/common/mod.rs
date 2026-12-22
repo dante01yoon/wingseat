@@ -103,7 +103,10 @@ impl Link {
     }
 
     pub async fn connect_properly(&self) -> Viewer {
-        self.connect(&self.address, Some(&format!("http://{}", self.address))).await.unwrap()
+        let mut viewer =
+            self.connect(&self.address, Some(&format!("http://{}", self.address))).await.unwrap();
+        assert_eq!(viewer.next().await, Some(json!({ "type": "hello", "can_return": true })));
+        viewer
     }
 
     /// The raw response to a GET, headers included.
@@ -129,7 +132,7 @@ impl Viewer {
         viewer
     }
 
-    /// Sends the first message and returns the first answer.
+    /// Sends the first message and returns the answer.
     pub async fn hello(&mut self, message: Value) -> Option<Value> {
         self.send(message).await;
         self.next().await
