@@ -1,0 +1,70 @@
+// Breaks the gate in one way at a time and checks that the random test notices.
+// Works on a copy in target/mutants. Run: node bench/mutants.mjs
+import { execFileSync, spawnSync } from "node:child_process";
+import { cpSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("..", import.meta.url));
+const copy = `${root}target/mutants/`;
+
+/** What goes wrong, the correct code, the broken code. */
+const MUTANTS = [
+  ["an answer goes to the oldest call", "= asks.remove(&id)", "= { let _ = id; asks.pop_first().map(|(_, ask)| ask) }"],
+  ["deny means allow", "ask.answer(if allow { Verdict::Allow } else { REFUSED })", "ask.answer(Verdict::Allow)"],
+  ["a late allow counts", "pub fn decide(&mut self, id: AskId, allow: bool, now: Instant) {\n        self.expire(now);", "pub fn decide(&mut self, id: AskId, allow: bool, _: Instant) {"],
+  ["the limit is one tick late", "ask.deadline <= now", "ask.deadline < now"],
+  ["asks never expire", "ask.deadline <= now", "false && ask.deadline <= now"],
+  ["taking over revives a late ask", "pub fn take_over(&mut self, now: Instant) {\n        self.expire(now);", "pub fn take_over(&mut self, _: Instant) {"],
+  ["allow works while the human has the turn", "if allow && *turn == Turn::Human", "if false && *turn == Turn::Human"],
+  ["asks expire while the human has the turn", "let State::Watched { turn: Turn::Agent, asks, .. } = &mut self.state else { return false }", "let State::Watched { asks, .. } = &mut self.state else { return false }"],
+  ["the clock does not restart on hand back", "ask.deadline = now + self.patience;", "let _ = (&ask, now);"],
+  ["taking over keeps an undelivered allow", "allowed.clear();", "let _ = allowed;"],
+  ["delivery does not check", "if allowed.remove(&id) {", "if allowed.remove(&id) || true {"],
+  ["withdrawing forgets nothing", "asks.remove(&id);\n            allowed.remove(&id);", "let _ = (asks, allowed, id);"],
+  ["routine tools pass while the human has the turn", "State::Watched { turn: Turn::Agent, .. } if is_routine", "State::Watched { .. } if is_routine"],
+  ["hand back lets every call pass", "asks.extract_if(.., |_, ask| is_routine(&ask.call))", "asks.extract_if(.., |_, _| true)"],
+  ["a lost viewer is ignored", "self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST);", ""],
+  ["a lost viewer allows what waits", "self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST)", "self.end(State::Unwatched { next_turn: turn }, Verdict::Allow)"],
+  ["a pause ends with the viewer", "State::Unwatched { next_turn: turn }, VIEWER_LOST", "State::Unwatched { next_turn: { let _ = turn; Turn::Agent } }, VIEWER_LOST"],
+  ["pairing revives a stopped session", "if let State::Unwatched { next_turn: turn } = self.state {", "if let Some(turn) = match self.state { State::Unwatched { next_turn } => Some(next_turn), State::Stopped => Some(Turn::Agent), _ => None } {"],
+  ["stop pauses instead", "self.end(State::Stopped, STOPPED);", "self.end(State::Unwatched { next_turn: Turn::Agent }, STOPPED);"],
+  ["ids are reused", "self.next_id += 1;", "self.next_id = asks.len() as AskId + 2;"],
+  ["asks have no limit", "if asks.len() >= MAX_ASKS", "if false && asks.len() >= MAX_ASKS"],
+  ["asks have no size limit", "+ bytes > MAX_WAITING_BYTES", "+ bytes > usize::MAX"],
+  ["the size limit is a quarter", "const MAX_WAITING_BYTES: usize = 1024 * 1024;", "const MAX_WAITING_BYTES: usize = 256 * 1024;"],
+  ["the size limit is one byte less", "+ bytes > MAX_WAITING_BYTES", "+ bytes >= MAX_WAITING_BYTES"],
+  ["everything is routine", "call.purpose == Purpose::Run &&", "call.purpose == Purpose::Run ||"],
+  ["without a viewer everything passes", "State::Unwatched { .. } => ask.answer(NO_VIEWER)", "State::Unwatched { .. } => ask.answer(Verdict::Pass)"],
+];
+
+const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" });
+rmSync(copy, { recursive: true, force: true });
+for (const file of files.trim().split("\n")) cpSync(root + file, copy + file);
+
+const gate = `${copy}src/gate.rs`;
+const original = readFileSync(gate, "utf8");
+for (const [name, correct] of MUTANTS)
+  if (original.split(correct).length !== 2) throw new Error(`"${name}" must match the gate exactly once`);
+
+const test = () =>
+  spawnSync("cargo", ["test", "--offline", "--test", "random"], {
+    cwd: copy,
+    encoding: "utf8",
+    env: { ...process.env, CARGO_TARGET_DIR: `${root}target` },
+  });
+
+const clean = test();
+if (clean.status !== 0) throw new Error(`the test fails without a mutation\n${clean.stdout}${clean.stderr}`);
+
+let survivors = 0;
+for (const [name, correct, broken] of MUTANTS) {
+  writeFileSync(gate, original.replace(correct, () => broken));
+  const { status, stdout, stderr } = test();
+  if (stderr.includes("could not compile")) throw new Error(`"${name}" does not compile\n${stderr}`);
+  const seed = /WINGSEAT_SEED=\d+|seed \d+/.exec(stdout + stderr)?.[0];
+  if (status === 0) survivors++;
+  console.log(status === 0 ? `SURVIVED  ${name}` : `caught    ${name}  (${seed ?? "no seed"})`);
+}
+rmSync(copy, { recursive: true, force: true });
+console.log(`${MUTANTS.length - survivors} of ${MUTANTS.length} caught`);
+process.exit(survivors ? 1 : 0);

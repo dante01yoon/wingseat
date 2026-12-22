@@ -1,24 +1,32 @@
 // Logic without a DOM, tested by web/pure.test.js.
 
-/**
- * Shows characters that would otherwise hide or reorder text, so an approval cannot look like
- * something it is not. Newlines and tabs stay as they are.
- * @param {string} text
- */
-export const reveal = (text) =>
-  text.replace(/[^\P{C}\n\t]|[\u2028\u2029\u115f\u1160\u3164\uffa0]/gu, (c) => `\\u{${c.codePointAt(0).toString(16)}}`);
+/** Everything that is not an ordinary space, tab or line break but shows as nothing, as a space, or by moving other text. */
+const HIDDEN = /(?![ \n\t])[\p{C}\p{Z}\p{Default_Ignorable_Code_Point}\u2800]/gu;
 
 /**
- * What the human is asked to approve. A lone command reads best as itself, without the agent's own
- * `description` of it, which is a claim and not part of what runs. Otherwise every field is shown,
- * because a field we left out is a field nobody approved.
- * @param {unknown} input
+ * Splits text so that hidden characters can be drawn as marks, which no text can imitate.
+ * @param {string} text
+ * @returns {({text: string} | {hidden: string})[]} `hidden` is a name such as U+200B
  */
-export function describe(input) {
-  const { command, description, ...rest } = Object(input);
-  const isPlainCommand = typeof command === "string" && Object.keys(rest).length === 0;
-  return reveal(isPlainCommand ? command : JSON.stringify(input, null, 2));
+export function reveal(text) {
+  const parts = [];
+  let end = 0;
+  for (const { 0: found, index } of text.matchAll(HIDDEN)) {
+    if (index > end) parts.push({ text: text.slice(end, index) });
+    parts.push({ hidden: `U+${found.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}` });
+    end = index + found.length;
+  }
+  if (end < text.length) parts.push({ text: text.slice(end) });
+  return parts;
 }
+
+const VENDORS = { claude: "Claude", codex: "Codex" };
+
+/** @param {{vendor: string, purpose: string, tool: string}} ask */
+export const heading = ({ vendor, purpose, tool }) =>
+  purpose === "escalate"
+    ? `Let ${VENDORS[vendor]} use ${tool} outside its own sandbox?`
+    : `Let ${VENDORS[vendor]} use ${tool}?`;
 
 /**
  * Where a pointer is on the Mac's screen, as fractions of its width and height. The video is
@@ -34,6 +42,64 @@ export function screenPoint(box, video, pointer) {
   const x = (pointer.x - box.left - (box.width - width) / 2) / width;
   const y = (pointer.y - box.top - (box.height - height) / 2) / height;
   return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [x, y] : null;
+}
+
+/** The nearest point that is on the Mac's screen, for a release that happened beside it. */
+export function nearestPoint(box, video, { x, y }) {
+  const scale = Math.min(box.width / video.width, box.height / video.height);
+  const along = (at, start, length, shown) => Math.min(1, Math.max(0, (at - start - (length - shown) / 2) / shown));
+  return [
+    along(x, box.left, box.width, video.width * scale),
+    along(y, box.top, box.height, video.height * scale),
+  ];
+}
+
+/** How long to believe in a connection that has gone quiet. */
+export class Patience {
+  static LIMIT_MS = 4000;
+  /** Checks come once a second. A longer gap means that this device slept, not that the host is gone. */
+  static SLEPT_MS = 2500;
+  #heard;
+  #checked;
+
+  constructor(now) {
+    this.#heard = this.#checked = now;
+  }
+
+  heard(now) {
+    this.#heard = now;
+  }
+
+  lasts(now) {
+    if (now - this.#checked > Patience.SLEPT_MS) this.#heard = now;
+    this.#checked = now;
+    return now - this.#heard < Patience.LIMIT_MS;
+  }
+}
+
+/** The part of the picture in view. At scale 1 all of it is. */
+export const WHOLE = { scale: 1, x: 0, y: 0 };
+const MAX_ZOOM = 8;
+
+/**
+ * Moves and zooms the picture so that it follows the fingers, without leaving gaps at the edges.
+ * Positions are relative to the picture's place on the page.
+ * @param {{scale: number, x: number, y: number}} view
+ * @param {{width: number, height: number}} box
+ * @param {{x: number, y: number}[]} from one or two fingers
+ * @param {{x: number, y: number}[]} to the same fingers now
+ */
+export function follow(view, box, from, to) {
+  const middle = (points) => ({
+    x: points.reduce((sum, { x }) => sum + x, 0) / points.length,
+    y: points.reduce((sum, { y }) => sum + y, 0) / points.length,
+  });
+  const spread = ([a, b]) => (b ? Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) : 1);
+  const [start, end] = [middle(from), middle(to)];
+  const scale = Math.min(MAX_ZOOM, Math.max(1, (view.scale * spread(to)) / spread(from)));
+  const place = (at, was, offset, length) =>
+    Math.min(0, Math.max(length * (1 - scale), at - ((was - offset) * scale) / view.scale));
+  return { scale, x: place(end.x, start.x, view.x, box.width), y: place(end.y, start.y, view.y, box.height) };
 }
 
 /** Estimates how far the Mac's clock is ahead of ours, trusting the fastest round trip. */

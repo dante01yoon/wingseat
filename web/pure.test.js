@@ -1,18 +1,21 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, describe, percentile, reveal, screenPoint } from "./pure.js";
+import { Clock, Patience, WHOLE, follow, heading, nearestPoint, percentile, reveal, screenPoint } from "./pure.js";
 
-test("hidden and reordering characters become visible", () => {
-  assert.equal(reveal("rm a\u202egnp.txt"), "rm a\\u{202e}gnp.txt");
-  assert.equal(reveal("ls\u200b\r\x1b[2K\u3164"), "ls\\u{200b}\\u{d}\\u{1b}[2K\\u{3164}");
-  assert.equal(reveal("한글 é 😀\n\tok"), "한글 é 😀\n\tok");
+test("hidden and reordering characters become marks that text cannot imitate", () => {
+  assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
+  assert.deepEqual(reveal("\r\x1b[2K\u3164"), [
+    { hidden: "U+000D" }, { hidden: "U+001B" }, { text: "[2K" }, { hidden: "U+3164" },
+  ]);
+  assert.deepEqual(reveal("한글 é 😀\n\tok"), [{ text: "한글 é 😀\n\tok" }]);
+  assert.notDeepEqual(reveal("a\u200bb"), reveal("aU+200Bb"));
+  for (const blank of ["\u00a0", "\u2003", "\u2800", "\ufe0f", "\u034f", "\u{e0041}", "\ud800"])
+    assert.ok("hidden" in reveal(blank)[0], blank.codePointAt(0).toString(16));
 });
 
-test("a plain command reads as itself, anything else shows every field", () => {
-  assert.equal(describe({ command: "rm x", description: "List files" }), "rm x");
-  assert.match(describe({ command: "rm x", dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
-  assert.match(describe({ file_path: "/a", content: "b" }), /"content": "b"/);
-  assert.equal(describe(null), "null");
+test("the heading names the agent, and says when it wants out of its sandbox", () => {
+  assert.equal(heading({ vendor: "claude", purpose: "run", tool: "Bash" }), "Let Claude use Bash?");
+  assert.match(heading({ vendor: "codex", purpose: "escalate", tool: "Bash" }), /^Let Codex use Bash outside/);
 });
 
 test("pointer positions account for letterboxing and ignore the bars", () => {
@@ -22,6 +25,8 @@ test("pointer positions account for letterboxing and ignore the bars", () => {
   assert.deepEqual(screenPoint(box, video, { x: 856, y: 641 }), [0.5, 0.5]);
   assert.deepEqual(screenPoint(box, video, { x: 1612, y: 1132 }), [1, 1]);
   assert.equal(screenPoint(box, video, { x: 856, y: 149 }), null);
+  assert.deepEqual(nearestPoint(box, video, { x: 856, y: 149 }), [0.5, 0]);
+  assert.deepEqual(nearestPoint(box, video, { x: 9999, y: 641 }), [1, 0.5]);
 });
 
 test("frame age survives clock offset, slow pings and RTP wraparound", () => {
@@ -40,4 +45,26 @@ test("frame age survives clock offset, slow pings and RTP wraparound", () => {
 test("percentile picks an actual sample", () => {
   assert.equal(percentile([5, 1, 3], 0.5), 3);
   assert.equal(percentile([5, 1, 3], 1), 5);
+});
+
+test("a silent host is given up on, but a device that slept first listens again", () => {
+  const patience = new Patience(0);
+  for (const now of [1000, 2000, 3000]) assert.ok(patience.lasts(now));
+  assert.ok(!patience.lasts(4000));
+  patience.heard(4100);
+  assert.ok(patience.lasts(5000));
+  assert.ok(patience.lasts(60_000), "just woke up");
+  for (const now of [61_000, 62_000, 63_000]) assert.ok(patience.lasts(now));
+  assert.ok(!patience.lasts(64_000));
+});
+
+test("the picture follows the fingers and never leaves a gap", () => {
+  const box = { width: 400, height: 200 };
+  const [a, b] = [{ x: 150, y: 100 }, { x: 250, y: 100 }];
+  const zoomed = follow(WHOLE, box, [a, b], [{ x: 100, y: 100 }, { x: 300, y: 100 }]);
+  assert.deepEqual(zoomed, { scale: 2, x: -200, y: -100 });
+  assert.deepEqual(follow(zoomed, box, [a], [{ x: 170, y: 90 }]), { scale: 2, x: -180, y: -110 }, "one finger moves it");
+  assert.deepEqual(follow(zoomed, box, [a], [{ x: 9999, y: 9999 }]), { scale: 2, x: 0, y: 0 }, "up to the edge");
+  assert.deepEqual(follow(zoomed, box, [a, b], [a, a]), WHOLE, "never smaller than the page");
+  assert.equal(follow(WHOLE, box, [a, a], [a, b]).scale, 8);
 });

@@ -31,6 +31,32 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 - Time from the browser's expected display time to light leaving the panel.
 - Input latency, from a click in the browser to its effect on the Mac.
 
+## Approval and pause
+
+Release build with the test pattern, 200 rounds per run, three runs each. The page ran in headless Chrome 159 at iPhone size. The Air was connected over Tailscale, directly and not through a relay. The table shows the range over the three runs. Reproduce with `bench/approval.mjs`.
+
+| What | Viewer | p50 | p95 | Slowest |
+|---|---|---|---|---|
+| Request on the page | same Mac | 17 ms | 18 to 23 ms | 39 ms |
+| Request on the page | MacBook Air | 35 to 41 ms | **117 to 140 ms** | 304 ms |
+| Agent paused | same Mac | 16 ms | 17 ms | 18 ms |
+| Agent paused | MacBook Air | 24 to 25 ms | **46 to 57 ms** | 160 ms |
+
+Every number is a round trip on a single clock, so it is an upper bound:
+
+- **Request on the page** runs from starting the real hook process until it has exited again. In between, the page drew the card and answered Deny. All 1,200 denied calls stayed blocked.
+- **Agent paused** runs from the click on **Take control** until the page has drawn the answer. The host closes the gate before it answers. A command that is already running goes on.
+
+Neither covers a mobile network or a real phone. The time the agent itself takes to start its hook is not included.
+
+## Real input
+
+`bench/input.mjs` drives the page and watches a window of its own on the Mac's 1920x1080 display. In the one run so far, the cursor landed 1.4 points from its target. A double click, a drag, a scroll, a letter, a shifted digit, and "안녕 👋" sent as on-screen keyboard text all arrived. We did not try other keyboard layouts or a Korean input method.
+
+## Random sessions
+
+`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in a few seconds. They make 98,474 simulated calls: 1,963 ended in a simulated delivery, 80,178 were refused, and the rest were withdrawn, routine or unfinished. The test found no delivery without a simulated Allow for that very call. A crash is the gate being dropped. These trials cover the gate, not the processes around it: no agent, hook or tool runs. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
+
 ## Cost
 
 | Source | Received bitrate | Host CPU, of one core |

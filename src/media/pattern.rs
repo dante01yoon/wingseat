@@ -58,7 +58,8 @@ impl Drop for Pattern {
 fn draw(now: HostTime) -> Result<CFRetained<CVPixelBuffer>> {
     let image = new_image()?;
     unsafe {
-        CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0));
+        let status = CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0));
+        ensure!(status == 0, "CVPixelBufferLockBaseAddress failed: {status}");
         let context = CGBitmapContextCreate(
             CVPixelBufferGetBaseAddress(&image),
             SIZE.0,

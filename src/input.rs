@@ -40,6 +40,10 @@ pub enum InputEvent {
         code: String,
         down: bool,
     },
+    /// Finished text from an on-screen keyboard, which has no physical keys.
+    Text {
+        text: String,
+    },
 }
 
 /// A position on the captured display, as a fraction of its width and height.
@@ -98,6 +102,10 @@ impl Button {
     }
 }
 
+const RETURN: u16 = 36;
+/// One event carries at most this many UTF-16 units.
+const TEXT_PER_EVENT: usize = 20;
+
 /// Turns viewer input into Quartz events. Posting them needs the Accessibility permission.
 pub struct Injector {
     post: Box<dyn FnMut(&CGEvent) + Send>,
@@ -147,6 +155,37 @@ impl Injector {
         self.post(CGEvent::new_keyboard_event(None, key, down));
     }
 
+    /// Types text as it is, whatever layout or input method the Mac uses.
+    fn text(&mut self, text: &str) {
+        for (index, line) in text.replace("\r\n", "\n").split(['\n', '\r']).enumerate() {
+            if index > 0 {
+                self.key(RETURN, true);
+                self.key(RETURN, false);
+            }
+            let mut piece = Vec::new();
+            for character in line.chars() {
+                if piece.len() + character.len_utf16() > TEXT_PER_EVENT {
+                    self.type_piece(&std::mem::take(&mut piece));
+                }
+                piece.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+            }
+            if !piece.is_empty() {
+                self.type_piece(&piece);
+            }
+        }
+    }
+
+    fn type_piece(&mut self, units: &[u16]) {
+        for down in [true, false] {
+            let event = CGEvent::new_keyboard_event(None, 0, down);
+            // SAFETY: the pointer and the length describe `units`, which the call only reads.
+            unsafe {
+                CGEvent::keyboard_set_unicode_string(event.as_deref(), units.len() as _, units.as_ptr());
+            }
+            self.post(event);
+        }
+    }
+
     /// Modifiers are stated on every event, so a Shift held on the Mac's own keyboard does not mix
     /// with what the viewer sends.
     fn post(&mut self, event: Option<CFRetained<CGEvent>>) {
@@ -185,6 +224,7 @@ impl InputSink for Injector {
                     self.key(key, down);
                 }
             }
+            InputEvent::Text { text } => self.text(&text),
         }
     }
 
@@ -235,7 +275,15 @@ mod tests {
             let detail = match CGEvent::r#type(event) {
                 CGEventType::KeyDown | CGEventType::KeyUp | CGEventType::FlagsChanged => {
                     let shift = CGEvent::flags(event).contains(CGEventFlags::MaskShift);
-                    format!("key={} shift={shift}", field(CGEventField::KeyboardEventKeycode))
+                    let (mut length, mut units) = (0, [0u16; 32]);
+                    unsafe {
+                        CGEvent::keyboard_get_unicode_string(event, 32, &mut length, units.as_mut_ptr())
+                    };
+                    let text = String::from_utf16_lossy(&units[..length as usize]);
+                    match field(CGEventField::KeyboardEventKeycode) {
+                        0 => format!("text={text}"),
+                        key => format!("key={key} shift={shift}"),
+                    }
                 }
                 CGEventType::ScrollWheel => format!(
                     "up={} left={}",
@@ -284,6 +332,19 @@ mod tests {
             keys,
             ["key=56 shift=true", "key=18 shift=true", "key=18 shift=true", "key=56 shift=false"]
         );
+    }
+
+    #[test]
+    fn text_is_typed_whole_and_line_breaks_are_the_return_key() {
+        let typed = |text: &str| {
+            let message = serde_json::json!({ "kind": "text", "text": text }).to_string();
+            let got = events(&[&message]);
+            got.into_iter().filter(|event| event.starts_with("10 ")).collect::<Vec<_>>()
+        };
+        assert_eq!(typed("안녕, 👋"), ["10 text=안녕, 👋"]);
+        assert_eq!(typed("a\r\nb"), ["10 text=a", "10 key=36 shift=false", "10 text=b"]);
+        let nineteen = "x".repeat(19);
+        assert_eq!(typed(&format!("{nineteen}👋")), [format!("10 text={nineteen}"), "10 text=👋".into()]);
     }
 
     #[test]

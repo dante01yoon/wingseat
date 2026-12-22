@@ -3,6 +3,7 @@ on:
   push: { branches: [main] }
   pull_request:
   schedule: [{ cron: "17 5 * * 1" }] # new advisories appear without a push
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
@@ -22,8 +23,20 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
-      - run: node --test web/pure.test.js
+      - run: node --test web/*.test.js
       - run: cargo build --locked --release
+  # Not on a push: it takes minutes on a Mac runner, and the test it checks rarely changes.
+  mutants:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fetch --locked
+      - run: node bench/mutants.mjs
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10

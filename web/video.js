@@ -8,6 +8,7 @@ export class ScreenVideo {
   #peer = new RTCPeerConnection();
   #element;
   #clock = new Clock();
+  #closed = false;
 
   /**
    * @param {HTMLVideoElement} element
@@ -45,10 +46,12 @@ export class ScreenVideo {
   }
 
   close() {
+    this.#closed = true;
     this.#peer.close();
   }
 
   #onFrame = (_, { expectedDisplayTime, rtpTimestamp }) => {
+    if (this.#closed) return;
     this.#element.requestVideoFrameCallback(this.#onFrame);
     if (rtpTimestamp === undefined || !Number.isFinite(this.#clock.errorMs)) return;
     const detail = { ageMs: this.#clock.ageMs(expectedDisplayTime, rtpTimestamp), clockErrorMs: this.#clock.errorMs };

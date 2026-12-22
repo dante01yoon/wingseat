@@ -1,23 +1,25 @@
 # Design
 
-Why milestone 0 has the shape it has. Two independent designs and a spike came first. This is what survived.
+Why Wingseat has the shape it has, up to milestone 1. Two independent designs and a spike came before milestone 0. This is what survived.
 
 ## Three processes, two channels
 
 ```
- browser ── HTTP + WebSocket, WebRTC video ── wingseat host ── Unix socket ──┬─ wingseat claude ── claude
+ browser ── HTTP + WebSocket, WebRTC video ── wingseat host ── Unix socket ──┬─ wingseat claude/codex ── agent
  (human)          TCP, paired                 gate, screen, input            └─ wingseat hook  (once per tool call)
 ```
 
 What a message can do depends on the channel it arrives on. The viewer's channel can decide. The agent's channel can ask, wait and be told to stop. They share no listener and no message type.
 
-The host does not start the agent. macOS would then give the agent the host's Screen Recording and Accessibility permissions, and the agent could click Allow itself. `wingseat claude` runs in your terminal, keeps a connection to the host, and kills the agent when the host says stop or disappears.
+The host does not start the agent. macOS would then give the agent the host's Screen Recording and Accessibility permissions, and the agent could click Allow itself. `wingseat claude` or `wingseat codex` runs in your terminal, keeps a connection to the host, and kills the agent when the host says stop or disappears.
 
 ## A gate that fails closed by ownership
 
-`Gate` in `src/gate.rs` is a state machine without I/O. A waiting call is an entry that owns the only sender for its answer. Remove the entry for any reason, and the hook sees a closed channel, which it treats as a denial. Only one line in the program can send Allow.
+`Gate` in `src/gate.rs` is a state machine without I/O. A waiting call is an entry that owns the only sender for its answer. Remove the entry for any reason, and the hook sees a closed channel, which it treats as a denial. Only one line in the program can send Allow, and only one can deliver it.
 
-`Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts.
+`Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
+
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one.
 
 ## Why a PreToolUse command hook
 
@@ -31,7 +33,63 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 Claude Code lets a call through when a hook crashes or times out. Two things prevent that. The hook exits with code 2 on every error it can see, and `onFailure: "block"` covers the ones it cannot. The same hook is on `PreSkillShellCommand`, because shell commands embedded in skills do not reach `PreToolUse`.
 
+Any other hook may replace a call's input after we approved it, so Claude Code starts with `--setting-sources ""`. We looked for something milder. Returning the approved input ourselves works only if our hook finishes last. Answering `ask` does not raise a second, final question in `-p` mode. The managed-only lock also drops our hook. Scanning files for hooks would miss some places and any file added later. `--add-dir` brings back the project's `CLAUDE.md`. Yours goes in as text: adding `~/.claude` as a directory would let the agent work in there, and Claude Code asks about it at every start.
+
 The settings go in through `--settings` for that one run, so your own Claude Code settings do not change. The launcher refuses flags such as `--bare` that would remove the hook.
+
+## Codex: the same hook, fewer guarantees
+
+We compared Codex's interfaces on 0.177.4, by documentation and by running them.
+
+| Mechanism | Verdict |
+|---|---|
+| `PreToolUse` hook | **Chosen.** Sees shell commands, `apply_patch`, MCP tools, calls made from code mode and calls by subagents, in every approval mode |
+| `PermissionRequest` hook | **Also used**, but it covers only calls that want to leave Codex's sandbox. The card says so |
+| App-server approvals | No answer means no action, which is what we want. But Codex asks only for what its own policy does not already allow, and the policy that asked for everything is gone. We would also have to replace the whole terminal UI |
+| Sandbox alone | Blocks without asking |
+
+What a Codex hook does not give us, and what we do about it:
+
+| We ran | Codex did | So |
+|---|---|---|
+| A hook that exits 1, aborts, times out, or exits 2 and prints nothing | ran the command | `onFailure = "block"`. Codex does not list that setting, but its hash covers it: we ask twice, with and without, and refuse to start if the hash is the same |
+| An allow that does not change the input | took it for a failed hook | To allow a patch or an MCP call, the hook says nothing |
+| The background agent that tidies up memories | skipped the hooks of a session | `features.memories=false` for this run |
+| `write_stdin` into an approved `python3` | no hook saw it | Approval rewrites the command to start with `exec </dev/null` |
+| A hook that nobody reviewed | skipped it with a warning | We state the hash of our own hook for this run. We do not use `--dangerously-bypass-hook-trust`, which would also trust a project's hooks |
+
+The hash comes from `hooks/list`, and another `hooks/list` proves that it took. That costs about a second per start.
+
+The answer holds only for the folder and settings we asked about, so the start has to match. A list of arguments that break this would always miss some. `wingseat codex` therefore passes on only what it knows: `exec`, one prompt, `-m`, `-i`, `-s`, `-a`, `-o`, `--add-dir`, `--color`, `--ephemeral`, `--json`, `--no-alt-screen`, `--output-schema`, `--skip-git-repo-check`, `--dangerously-bypass-approvals-and-sandbox`, and `-c` for `model_reasoning_effort` and `mcp_servers.NAME`. Codex may ask you to trust a folder after our check, so we ask about it as if you already did.
+
+## Whose process is it
+
+Stop must end what the agent started and nothing else. Only descent proves that, and only while the parent is alive, so the launcher keeps looking while the agent runs.
+
+A process group is not proof. The agent shares the terminal's foreground group with whatever else you started there. A session of its own would settle it, but takes the terminal away from the agent. A group of its own would mean handing the terminal back and forth on every Ctrl-Z, as a shell does, and a process could still leave it. So a stray in one of the agent's groups is reported and not signalled.
+
+## Coming back
+
+The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules. These are the alternatives.
+
+| Way back | Verdict |
+|---|---|
+| Random secret per device, kept only in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| WebAuthn (Face ID) | Stronger: the secret never leaves the phone. But it needs HTTPS or localhost, a list of keys the agent must not edit, and a scan after every short interruption. Still a good idea for the approval itself |
+| HTTPS through `tailscale serve` | The agent can reconfigure it, and would then sit in the middle |
+| A cookie | Goes to every port on the Mac |
+
+The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
+
+## Touch
+
+One finger is the mouse and two fingers are the view. Tap clicks, swipe scrolls, hold and move drags, hold and let go right-clicks, pinch zooms. We send text from an on-screen keyboard as text, because those keyboards do not report keys. The Mac then types it whatever its keyboard layout is.
+
+Allow takes two taps rather than a long press. That works with a keyboard and a screen reader, and a double tap is too quick to count.
+
+## Release
+
+Releases are built for Apple silicon only, because we have no Intel Mac to test on. The job that runs other people's build scripts has no secrets and no write access. A second job signs, attests and drafts. Without the signing secrets the file name says `unsigned`.
 
 ## Media
 
@@ -43,15 +101,14 @@ The settings go in through `--settings` for that one run, so your own Claude Cod
 
 ## Rejected
 
-- **Reconnecting with a stored credential.** Whatever the browser stores, a process of the same user might read. In M0 a reload needs a new link. M1 needs a better answer, such as WebAuthn.
 - **Guessing which shell commands are safe.** `Bash` always asks. A parser that is wrong once is worse than a question.
-- **Freezing the agent with SIGSTOP during a pause.** It would also stop a running command, but it leaves an interactive terminal in an unknown state. Holding the next call was enough for M0.
+- **Freezing the agent with SIGSTOP during a pause.** It would also stop a running command, but it leaves an interactive terminal in an unknown state. Holding the next call was enough.
 - **Control granted from the browser alone.** The strategy asks for a separate grant, so it is given at the Mac.
 
 ## Known limits
 
 - One viewer, the main display, no audio.
-- On a phone you can tap, but not drag, scroll or type. Touch browsers raise mouse events only for taps, and their keyboards do not report physical keys.
+- Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
-- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told and has to reload.
-- Real mouse and keyboard events have not been confirmed end to end. Unit tests check the events we build, but `bench/input.mjs`, which posts them, waits for an idle Mac and has not had one. Nothing has run on a Retina display either.
+- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and has to connect again with a new link to get the picture back.
+- Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.

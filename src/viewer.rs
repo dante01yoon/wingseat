@@ -1,29 +1,43 @@
 //! The human's side: serves the page and speaks to the one paired browser over a WebSocket.
 
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context as Cx, Poll};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use axum::Router;
+use axum::extract::connect_info::{ConnectInfo, Connected};
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use axum::serve::{IncomingStream, Listener};
 use serde::{Deserialize, Serialize};
-use tokio::net::TcpListener;
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
-use tokio::time::{Instant as Deadline, sleep_until, timeout};
+use tokio::time::timeout;
 
+use crate::auth::{Arrival, DeviceId, DeviceStatus};
 use crate::gate::{AskId, Status};
 use crate::host::Host;
 use crate::input::InputEvent;
+use crate::log::Entry;
 use crate::media::{HostTime, Session};
 
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The page pings every second. A phone that fell asleep or lost Wi-Fi must not look present.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
+/// How long we try to tell a replaced connection, which is probably dead.
+const LAST_WORD: Duration = Duration::from_millis(200);
+const MAX_CONNECTIONS: usize = 64;
 const MAX_MESSAGE: usize = 64 * 1024;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
                    base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -31,19 +45,62 @@ const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; conn
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum FromViewer {
-    Pair { token: String },
-    Offer { sdp: String },
-    Ping { sent: f64 },
-    Decide { id: AskId, allow: bool },
+    Pair {
+        token: String,
+    },
+    /// Instead of `Pair`, from a device that did that before.
+    Return {
+        secret: String,
+    },
+    Offer {
+        sdp: String,
+    },
+    Ping {
+        sent: f64,
+    },
+    Decide {
+        id: AskId,
+        allow: bool,
+    },
     TakeOver,
-    Input { event: InputEvent },
+    Input {
+        event: InputEvent,
+    },
     HandBack,
+    /// Asks for `Session`.
+    Session,
+    Forget {
+        device: DeviceId,
+    },
     Stop,
 }
 
 #[derive(Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum ToViewer {
+    /// Comes before the viewer's first message, so that a page never shows its secret on a connection
+    /// that others may read.
+    Hello {
+        can_return: bool,
+    },
+    /// To an accepted viewer.
+    Welcome {
+        device: DeviceId,
+        /// What to `Return` with. The page keeps it in memory only. Without it there is no way back.
+        secret: Option<String>,
+    },
+    /// The last message to a device that cannot return.
+    Refused {
+        /// Someone else is watching. Otherwise the device is unknown and needs a new link.
+        busy: bool,
+    },
+    /// This device has connected again elsewhere.
+    Replaced,
+    Session {
+        devices: Vec<DeviceStatus>,
+        /// Newest first.
+        actions: Vec<Entry>,
+    },
     Status {
         #[serde(flatten)]
         status: Status,
@@ -60,7 +117,11 @@ enum ToViewer {
     VideoFailed {
         reason: String,
     },
-    Stopped,
+    Stopping,
+    /// `clean` means every launcher confirmed that its agent and its commands are gone.
+    Stopped {
+        clean: bool,
+    },
 }
 
 type OnLink = Arc<dyn Fn(&str) + Send + Sync>;
@@ -79,6 +140,62 @@ impl App {
     }
 }
 
+/// Accepts a limited number of connections at once and hangs up on the rest.
+struct Limited {
+    listener: TcpListener,
+    free: Arc<Semaphore>,
+}
+
+impl Listener for Limited {
+    type Io = Counted;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (Counted, SocketAddr) {
+        loop {
+            let (stream, address) = Listener::accept(&mut self.listener).await;
+            if let Ok(permit) = self.free.clone().try_acquire_owned() {
+                return (Counted { stream, _permit: permit }, address);
+            }
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.listener.local_addr()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Peer(IpAddr);
+
+impl Connected<IncomingStream<'_, Limited>> for Peer {
+    fn connect_info(stream: IncomingStream<'_, Limited>) -> Self {
+        Self(stream.remote_addr().ip())
+    }
+}
+
+struct Counted {
+    stream: TcpStream,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(mut self: Pin<&mut Self>, cx: &mut Cx, buffer: &mut ReadBuf) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Cx, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.stream).poll_write(cx, bytes)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Cx) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Cx) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
 pub async fn serve(listener: TcpListener, host: Arc<Host>, on_link: OnLink) -> Result<()> {
     let app = App { host, on_link };
     app.show_link();
@@ -89,10 +206,14 @@ pub async fn serve(listener: TcpListener, host: Arc<Host>, on_link: OnLink) -> R
         .route("/pure.js", get(|| asset("text/javascript", include_str!("../web/pure.js"))))
         .route("/video.js", get(|| asset("text/javascript", include_str!("../web/video.js"))))
         .route("/input.js", get(|| asset("text/javascript", include_str!("../web/input.js"))))
+        .route("/touch.js", get(|| asset("text/javascript", include_str!("../web/touch.js"))))
+        .route("/cards.js", get(|| asset("text/javascript", include_str!("../web/cards.js"))))
+        .route("/connection.js", get(|| asset("text/javascript", include_str!("../web/connection.js"))))
         .route("/ws", get(open_socket))
         .layer(middleware::from_fn_with_state(app.clone(), require_host))
         .with_state(app);
-    Ok(axum::serve(listener, router).await?)
+    let listener = Limited { listener, free: Arc::new(Semaphore::new(MAX_CONNECTIONS)) };
+    Ok(axum::serve(listener, router.into_make_service_with_connect_info::<Peer>()).await?)
 }
 
 async fn asset(content_type: &'static str, body: &'static str) -> impl IntoResponse {
@@ -114,61 +235,108 @@ async fn require_host(State(app): State<App>, request: Request, next: Next) -> R
     }
 }
 
-async fn open_socket(State(app): State<App>, headers: HeaderMap, upgrade: WebSocketUpgrade) -> Response {
+async fn open_socket(
+    State(app): State<App>,
+    ConnectInfo(Peer(peer)): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    upgrade: WebSocketUpgrade,
+) -> Response {
     if !app.host.authority.allows_origin(&headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade.max_message_size(MAX_MESSAGE).on_upgrade(async move |mut socket| {
-        if let Some(_paired) = pair(&mut socket, &app).await {
-            // Any error, including a malformed message, ends the viewer. Dropping `_paired`
+        if let Some(paired) = arrive(&mut socket, &app, peer, &headers).await {
+            // Any error, including a malformed message, ends the viewer. Dropping `paired`
             // then denies whatever was waiting.
-            if let Err(error) = attend(&mut socket, &app.host).await {
+            if let Err(error) = attend(&mut socket, &app.host, paired.device).await {
                 eprintln!("viewer disconnected: {error:#}");
             }
         }
     })
 }
 
-async fn pair(socket: &mut WebSocket, app: &App) -> Option<Paired> {
+async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &HeaderMap) -> Option<Paired> {
+    let host = &app.host;
+    let is_safe = host.authority.is_safe_from(peer).await;
+    send(socket, &ToViewer::Hello { can_return: is_safe }).await.ok()?;
     let first = timeout(PAIRING_TIMEOUT, socket.recv()).await.ok()??.ok()?;
-    let FromViewer::Pair { token } = parse(first).ok()? else { return None };
-    app.host.pairing.redeem(&token).then(|| Paired::new(app))
+    let arrival = match parse(first).ok()? {
+        FromViewer::Pair { token } if host.pairing.redeem(&token) => {
+            let user_agent = headers.get(header::USER_AGENT).and_then(|value| value.to_str().ok());
+            host.seat(|seat| seat.pair(user_agent.unwrap_or_default(), peer, Instant::now()))
+        }
+        FromViewer::Return { secret } => host.come_back(&secret, is_safe.then_some(peer)).await,
+        _ => return None,
+    };
+    let Arrival::Seated(device) = arrival else {
+        let _ = send(socket, &ToViewer::Refused { busy: arrival == Arrival::Busy }).await;
+        return None;
+    };
+    let paired = Paired::new(app, device);
+    let secret = host.seat(|seat| seat.secret()).filter(|_| is_safe);
+    send(socket, &ToViewer::Welcome { device, secret }).await.ok()?;
+    Some(paired)
 }
 
 /// Exists exactly as long as a viewer is present.
-struct Paired(App);
+struct Paired {
+    app: App,
+    device: DeviceId,
+}
 
 impl Paired {
-    fn new(app: &App) -> Self {
+    fn new(app: &App, device: DeviceId) -> Self {
+        app.host.pairing.retire();
         app.host.gate(|gate| gate.viewer_paired());
-        Self(app.clone())
+        Self { app: app.clone(), device }
     }
 }
 
 impl Drop for Paired {
     fn drop(&mut self) {
-        let host = &self.0.host;
+        let host = &self.app.host;
         host.gate(|gate| gate.viewer_lost());
         release_input(host);
         if !host.is_stopped() {
-            self.0.show_link();
+            self.app.show_link();
         }
+        host.seat(|seat| seat.stand_up(Instant::now()));
     }
 }
 
-async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
+/// Runs until the viewer leaves, fails, or goes quiet. The silence timer is a future of its own, so
+/// it also fires while a message to the viewer is stuck.
+async fn attend(socket: &mut WebSocket, host: &Host, device: DeviceId) -> Result<()> {
+    let (heard, pings) = watch::channel(());
+    tokio::select! {
+        result = converse(socket, host, device, &heard) => return result,
+        () = silence(pings) => anyhow::bail!("no sign of life"),
+        () = host.wanted_back() => {}
+    }
+    let _ = timeout(LAST_WORD, send(socket, &ToViewer::Replaced)).await;
+    Ok(())
+}
+
+async fn silence(mut pings: watch::Receiver<()>) {
+    while timeout(SILENCE_LIMIT, pings.changed()).await.is_ok_and(|ping| ping.is_ok()) {}
+}
+
+async fn converse(
+    socket: &mut WebSocket,
+    host: &Host,
+    device: DeviceId,
+    heard: &watch::Sender<()>,
+) -> Result<()> {
     let mut changes = host.changes();
     // Its own task, so a slow WebSocket cannot stall frames. Dropping the set stops the capture.
     let mut video = JoinSet::new();
-    let mut silent_at = Deadline::now() + SILENCE_LIMIT;
     changes.mark_changed();
     loop {
         tokio::select! {
             message = socket.recv() => {
                 let message = message.context("closed")??;
-                silent_at = Deadline::now() + SILENCE_LIMIT;
                 match parse(message)? {
-                    FromViewer::Pair { .. } => anyhow::bail!("already paired"),
+                    FromViewer::Pair { .. } | FromViewer::Return { .. } => anyhow::bail!("already paired"),
                     FromViewer::Offer { sdp } => {
                         video.shutdown().await;
                         let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
@@ -181,17 +349,26 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                         send(socket, &reply).await?;
                     }
                     FromViewer::Ping { sent } => {
+                        heard.send_replace(());
                         send(socket, &ToViewer::Pong { sent, host_us: HostTime::now().0 }).await?;
                     }
                     FromViewer::Decide { id, allow } => {
                         host.gate(|gate| gate.decide(id, allow, Instant::now()));
                     }
-                    FromViewer::TakeOver => host.gate(|gate| gate.take_over()),
+                    FromViewer::TakeOver => host.gate(|gate| gate.take_over(Instant::now())),
                     FromViewer::HandBack => {
                         release_input(host);
                         host.gate(|gate| gate.hand_back(Instant::now()));
                     }
                     FromViewer::Input { event } => inject(host, event),
+                    FromViewer::Session => send(socket, &session(host)).await?,
+                    FromViewer::Forget { device: forgotten } => {
+                        host.seat(|seat| seat.forget(forgotten));
+                        if forgotten == device {
+                            return send(socket, &ToViewer::Refused { busy: false }).await;
+                        }
+                        send(socket, &session(host)).await?;
+                    }
                     FromViewer::Stop => host.stop(),
                 }
             }
@@ -204,10 +381,16 @@ async fn attend(socket: &mut WebSocket, host: &Host) -> Result<()> {
                 let Err(error) = ended?;
                 send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}") }).await?;
             }
-            _ = host.stopped() => return send(socket, &ToViewer::Stopped).await,
-            _ = sleep_until(silent_at) => anyhow::bail!("no sign of life"),
+            _ = host.stopped() => {
+                send(socket, &ToViewer::Stopping).await?;
+                return send(socket, &ToViewer::Stopped { clean: host.shutdown().await }).await;
+            }
         }
     }
+}
+
+fn session(host: &Host) -> ToViewer {
+    ToViewer::Session { devices: host.seat(|seat| seat.list(Instant::now())), actions: host.log.recent() }
 }
 
 /// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else
