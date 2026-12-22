@@ -8,12 +8,15 @@ Taken on 2026-12-22 on a Mac Studio (M4 Max, macOS 26.5) with a 1920x1080, 100 H
 |---|---|---|---|---|---|---|---|
 | Same Mac, Chrome window at 100 Hz | real screen | 829 | 55.3 | **31.3 ms** | 41.2 ms | 47.9 ms | ±0.05 ms |
 | Same Mac, Chrome window at 100 Hz | test pattern | 818 | 54.5 | 37.6 ms | 44.5 ms | 50.1 ms | ±0.1 ms |
+| MacBook Air on the LAN, Chrome window | test pattern | 557 to 634 | 37 to 42 | **85 to 87 ms** | 103 to 105 ms | 153 ms | ±3.3 ms |
 | MacBook Air on the LAN, headless | test pattern | 397 | 26.5 | **38.9 ms** | 87.9 ms | 138 ms | ±2.6 ms |
 | MacBook Air over Tailscale, headless | test pattern | 374 | 24.9 | 29.5 ms | 95.8 ms | 114.3 ms | ±3.7 ms |
 
-Each row is one 15 second run after a 3 second warm-up. They do not show how much runs differ. The runs used commit `69d0431`. Later commits changed how a lost picture is reported, not how frames are captured, encoded or sent.
+The window on the Air is four 15 second runs in two sessions, 2,417 frames together, and shows the range. Every other row is one such run after a 3 second warm-up, and does not show how much runs differ. Those used commit `69d0431`. Later commits changed how a lost picture is reported, not how frames are captured, encoded or sent.
 
-**The Air rows are weaker evidence.** We ran headless Chrome to leave the person using the Air alone. It drew at only 26 to 33 Hz and dropped more than half of the frames, which probably explains the high p95. A visible window and a real iPhone are still to be measured.
+**The Chrome window on the Air is the row that counts for the LAN.** The Air is an M1 with its built-in display, on macOS 26.5.1. It ran Chrome 159 with a temporary profile, and the window was in front. The page drew at 44 to 49 Hz and dropped 145 to 181 frames in each run of the first session. A run counts only if the window stayed in view and the screen was unlocked. One more was discarded because something covered the window, so the second session has a single run. Compare the same Mac at 38 ms: most of the difference arises on the Air or on the way there, and we did not find out where.
+
+**The headless rows flattered us.** Their median is less than half, probably because Chrome without a window skips the work of showing the picture. We keep them as a warning. They drew at only 26 to 33 Hz. The test pattern skips ScreenCaptureKit, and a real screen was not measured on the Air. Neither was a real iPhone.
 
 ### Method
 
@@ -30,6 +33,10 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 - Time from an app drawing to ScreenCaptureKit delivering the frame.
 - Time from the browser's expected display time to light leaving the panel.
 - Input latency, from a click in the browser to its effect on the Mac.
+
+## Reload
+
+`bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `64bf87d`. The check last passed over Tailscale at `a1e282a`, and has not been repeated there since the last changes to revoking. Safari and a real iPhone were not tried.
 
 ## Approval and pause
 
@@ -52,6 +59,8 @@ Neither covers a mobile network or a real phone. The time the agent itself takes
 ## Real input
 
 `bench/input.mjs` drives the page and watches a window of its own on the Mac's 1920x1080 display. In the one run so far, the cursor landed 1.4 points from its target. A double click, a drag, a scroll, a letter, a shifted digit, and "안녕 👋" sent as on-screen keyboard text all arrived. We did not try other keyboard layouts or a Korean input method.
+
+One message from the page can hold 64 KB. Typing that much took 0.21 seconds as a single line (6,500 events) and 2.3 seconds as lines of one letter (87,200 events), which is the worst case. That is one run of `cargo test --release --lib longest_paste -- --ignored --nocapture`. It posts to its own process, not to the front window, which may take a different time.
 
 ## Random sessions
 

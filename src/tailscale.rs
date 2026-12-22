@@ -1,7 +1,8 @@
 //! Whether Tailscale encrypts what goes between this Mac and a viewer.
 //!
 //! An address cannot tell: carriers and other VPNs use 100.64.0.0/10 too. The local tailscaled knows.
-//! Without its word, or without its command line tool, the answer is no.
+//! Without its word, or without its command line tool, the answer is no. It names the node at the other
+//! end of a connection. Whether the browser is on that node, or behind a proxy there, nobody can tell.
 
 use std::net::IpAddr;
 use std::process::Stdio;

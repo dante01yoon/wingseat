@@ -9,7 +9,7 @@ use std::io::ErrorKind;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -160,7 +160,7 @@ async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
     let call = ToolCall { vendor, purpose, tool: hook.tool_name, input: hook.tool_input, cwd: hook.cwd };
     let action = Action::of(&call);
     let (tx, rx) = oneshot::channel();
-    let id = host.gate(|gate| gate.ask(call, tx, Instant::now()));
+    let id = host.ask(call, tx);
     let mut waiting = id.map(|id| Waiting { host, id, action: &action, is_answered: false });
     if waiting.is_some() && host.log.write(Outcome::Asked, &action, None, None).is_err() {
         return NOT_LOGGED;
@@ -177,7 +177,7 @@ async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
         return verdict;
     }
     // Writing took time, and the human may have thought better of it.
-    let latest = id.map_or(DROPPED, |id| host.gate(|gate| gate.deliver(id)));
+    let latest = id.map_or(DROPPED, |id| host.deliver(id));
     if latest != verdict {
         // It does not run either way, so a log that fails now changes nothing.
         let _ = log(host, &action, latest, None);
@@ -210,7 +210,7 @@ impl Drop for Waiting<'_> {
         if !self.is_answered {
             let _ = self.host.log.write(Outcome::Withdrawn, self.action, None, None);
         }
-        self.host.gate(|gate| gate.withdraw(self.id));
+        self.host.withdraw(self.id);
     }
 }
 
@@ -228,14 +228,12 @@ async fn send(writer: &mut (impl AsyncWriteExt + Unpin), reply: &Reply) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::log::Log;
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_allow_that_is_revoked_while_it_is_logged_does_not_run() {
-        let path = std::env::temp_dir().join(format!("wingseat-revoked-{}", std::process::id()));
-        let host = Arc::new(Host::for_test(Log::open(&path).unwrap()));
-        fs::remove_file(&path).unwrap();
-        host.gate(|gate| gate.viewer_paired());
+        let host = Arc::new(Host::for_test("revoked", None));
+        let home = std::net::Ipv4Addr::LOCALHOST.into();
+        let viewer = host.pair(&host.new_token().unwrap(), "iPhone", home).unwrap();
         let hook = HookInput {
             hook_event_name: "PreToolUse".into(),
             tool_name: "Bash".into(),
@@ -251,10 +249,10 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let held = host.log.hold();
-        host.gate(|gate| gate.decide(1, true, Instant::now()));
+        host.as_viewer(viewer, |viewing| viewing.decide(1, true));
         std::thread::sleep(Duration::from_millis(100));
         assert!(!asking.is_finished(), "it is writing to the log");
-        host.gate(|gate| gate.take_over(Instant::now()));
+        host.as_viewer(viewer, |viewing| viewing.take_over());
         drop(held);
         assert!(matches!(asking.await.unwrap(), Verdict::Deny(_)));
         let outcomes: Vec<_> = host.log.recent().iter().map(|entry| entry.outcome).collect();

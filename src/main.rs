@@ -18,6 +18,7 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
       --listen         a loopback, LAN or Tailscale address (default 127.0.0.1:7878)
       --control        let the viewer use the mouse and keyboard (default: view-only)
       --test-pattern   stream a synthetic picture instead of the screen
+      Ctrl-\\ in its terminal forgets every paired device and ends the viewer's connection.
 
   wingseat claude [ARGS...]
   wingseat codex [ARGS...]

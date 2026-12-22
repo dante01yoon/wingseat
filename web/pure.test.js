@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, Patience, WHOLE, follow, heading, nearestPoint, percentile, reveal, screenPoint } from "./pure.js";
+import { Clock, follow, heading, nearestPoint, Patience, percentile, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
 
 test("hidden and reordering characters become marks that text cannot imitate", () => {
   assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
@@ -67,4 +67,12 @@ test("the picture follows the fingers and never leaves a gap", () => {
   assert.deepEqual(follow(zoomed, box, [a], [{ x: 9999, y: 9999 }]), { scale: 2, x: 0, y: 0 }, "up to the edge");
   assert.deepEqual(follow(zoomed, box, [a, b], [a, a]), WHOLE, "never smaller than the page");
   assert.equal(follow(WHOLE, box, [a, a], [a, b]).scale, 8);
+});
+
+test("a replaced page suggests a reload only where a reload works", () => {
+  assert.match(replacedNote("tab"), /reload this one/);
+  for (const wayBack of ["page", "none", "blocked", undefined]) {
+    assert.match(replacedNote(wayBack), /newest link/);
+    assert.doesNotMatch(replacedNote(wayBack), /reload/);
+  }
 });

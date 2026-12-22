@@ -65,6 +65,8 @@ struct Device {
     name: &'static str,
     address: IpAddr,
     secret: Token,
+    /// Replaces `secret` once the device has shown that it got it. Until then both work.
+    next: Option<Token>,
     seen: Instant,
 }
 
@@ -72,6 +74,26 @@ impl Device {
     fn status(&self) -> DeviceStatus {
         DeviceStatus { id: self.id, name: self.name }
     }
+
+    fn confirm(&mut self) {
+        if let Some(next) = self.next.take() {
+            self.secret = next;
+        }
+    }
+}
+
+/// How a browser may come back without a new link. It follows from who else could read its secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WayBack {
+    /// Anyone on the way could, so it gets no secret.
+    None,
+    /// It is on this Mac, where the agent can read what browsers store. The page keeps the secret in
+    /// memory, which a reload ends.
+    Page,
+    /// Its connection comes from another node of the tailnet, so the tab may store the secret and
+    /// survive a reload. That node may be a proxy, with the browser on this Mac after all.
+    Tab,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -113,7 +135,7 @@ impl Seat {
         }
         self.last_id += 1;
         let (id, name) = (self.last_id, device_name(user_agent));
-        self.devices.push(Device { id, name, address: from, secret: Token::random(), seen: now });
+        self.devices.push(Device { id, name, address: from, secret: Token::random(), next: None, seen: now });
         self.sit(id)
     }
 
@@ -121,16 +143,27 @@ impl Seat {
     /// read what we send. Any other secret that arrives has been exposed, and becomes worthless.
     pub fn come_back(&mut self, presented: &str, from: Option<IpAddr>, now: Instant) -> Arrival {
         self.expire(now);
-        let Some(device) = self.devices.iter_mut().find(|device| device.secret.is(presented)) else {
+        let is_next = |device: &Device| device.next.as_ref().is_some_and(|next| next.is(presented));
+        let Some(device) =
+            self.devices.iter_mut().find(|device| device.secret.is(presented) || is_next(device))
+        else {
             return Arrival::Unknown;
         };
         if Some(device.address) != from {
-            device.secret = Token::random();
+            (device.secret, device.next) = (Token::random(), None);
             return Arrival::Unknown;
         }
         let id = device.id;
         match self.taken_by {
-            None => self.sit(id),
+            None => {
+                if is_next(device) {
+                    device.confirm();
+                }
+                // The same one again if nobody has shown it yet. Two tabs may be taking turns, and the
+                // one that is left must not hold a secret that we have dropped.
+                device.next.get_or_insert_with(Token::random);
+                self.sit(id)
+            }
             Some(sitting) if sitting == id => {
                 self.wanted_back = true;
                 Arrival::Wait
@@ -161,9 +194,15 @@ impl Seat {
         self.wanted_back
     }
 
-    /// What the device in the seat can come back with.
+    /// What the device in the seat can come back with. It is a new one after every return.
     pub fn secret(&self) -> Option<String> {
-        self.sitting().map(|device| device.secret.0.clone())
+        self.sitting().map(|device| device.next.as_ref().unwrap_or(&device.secret).0.clone())
+    }
+
+    /// The device in the seat has its new secret, so the one it came back with is spent.
+    pub fn confirm(&mut self) {
+        let taken_by = self.taken_by;
+        self.devices.iter_mut().filter(|device| Some(device.id) == taken_by).for_each(Device::confirm);
     }
 
     pub fn watching(&self) -> Option<DeviceStatus> {
@@ -176,6 +215,15 @@ impl Seat {
 
     pub fn forget(&mut self, id: DeviceId) {
         self.devices.retain(|device| device.id != id);
+    }
+
+    pub fn forget_all(&mut self) {
+        self.devices.clear();
+    }
+
+    /// The device in the seat was forgotten, and has to leave.
+    pub fn is_revoked(&self) -> bool {
+        self.is_taken() && self.sitting().is_none()
     }
 
     pub fn list(&mut self, now: Instant) -> Vec<DeviceStatus> {
@@ -227,10 +275,14 @@ impl Authority {
         self.0.ip()
     }
 
-    /// Whether nobody on the way can read what we and this viewer send: it is on this Mac, or
-    /// Tailscale vouches for it.
-    pub async fn is_safe_from(&self, viewer: IpAddr) -> bool {
-        self.ip() == viewer || is_tailscale(viewer) && tailscale::connects(self.ip(), viewer).await
+    pub async fn way_back(&self, viewer: IpAddr) -> WayBack {
+        if self.ip() == viewer {
+            WayBack::Page
+        } else if is_tailscale(viewer) && tailscale::connects(self.ip(), viewer).await {
+            WayBack::Tab
+        } else {
+            WayBack::None
+        }
     }
 
     pub fn allows_host(&self, headers: &HeaderMap) -> bool {
@@ -329,6 +381,7 @@ mod tests {
             assert_eq!(seat.come_back(wrong, Some(HOME), now), Arrival::Unknown);
         }
         assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Seated(phone));
+        let secret = seat.secret().unwrap();
         seat.stand_up(now);
         seat.forget(phone);
         assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Unknown);
@@ -376,17 +429,93 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_secret_is_spent_once_the_device_has_the_next_one() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        let (phone, first) = paired(&mut seat, "iPhone", now);
+        let mut come_back = |secret: &str, confirms: bool| {
+            seat.stand_up(now);
+            let arrival = seat.come_back(secret, Some(HOME), now);
+            if confirms {
+                seat.confirm();
+            }
+            (arrival, seat.secret())
+        };
+        let seated = Arrival::Seated(phone);
+        // The answer got lost on the way, so the device only has its old one.
+        let (arrival, lost) = come_back(&first, false);
+        assert_eq!(arrival, seated);
+        let (arrival, second) = come_back(&first, false);
+        assert_eq!(arrival, seated);
+        assert_eq!(lost, second);
+        let second = second.unwrap();
+        // It shows the new one, by using it or by a ping.
+        let (arrival, third) = come_back(&second, false);
+        assert_eq!(arrival, seated);
+        assert_eq!(come_back(&first, false).0, Arrival::Unknown);
+        let (arrival, fourth) = come_back(&third.unwrap(), true);
+        assert_eq!(arrival, seated);
+        assert_eq!(come_back(&second, false).0, Arrival::Unknown);
+        assert_eq!(come_back(&fourth.unwrap(), false).0, seated);
+    }
+
+    /// The original tab came back and has not pinged yet when a copy replaces it, and dies.
+    #[test]
+    fn tabs_that_replace_each_other_quickly_do_not_lock_the_device_out() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        let (phone, copied) = paired(&mut seat, "iPhone", now);
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Seated(phone));
+        let original = seat.secret().unwrap();
+        for _ in 0..3 {
+            seat.stand_up(now);
+            assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Seated(phone));
+        }
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&original, Some(HOME), now), Arrival::Seated(phone));
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&copied, Some(HOME), now), Arrival::Unknown, "that spent the copy");
+    }
+
+    #[test]
+    fn a_replay_on_an_unsafe_connection_also_ends_the_next_secret() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        let (_, old) = paired(&mut seat, "iPhone", now);
+        seat.stand_up(now);
+        seat.come_back(&old, Some(HOME), now);
+        let next = seat.secret().unwrap();
+        seat.stand_up(now);
+        assert_eq!(seat.come_back(&old, None, now), Arrival::Unknown);
+        assert_eq!(seat.come_back(&next, Some(HOME), now), Arrival::Unknown);
+    }
+
+    #[test]
+    fn forgetting_all_devices_also_reaches_the_one_that_watches() {
+        let (mut seat, now) = (Seat::default(), Instant::now());
+        let (_, away) = paired(&mut seat, "iPhone", now);
+        seat.stand_up(now);
+        let (_, watching) = paired(&mut seat, "iPad", now);
+        assert!(!seat.is_revoked());
+        seat.forget_all();
+        assert!(seat.is_revoked() && seat.secret().is_none());
+        seat.stand_up(now);
+        assert!(!seat.is_revoked(), "nobody is there");
+        for secret in [away, watching] {
+            assert_eq!(seat.come_back(&secret, Some(HOME), now), Arrival::Unknown);
+        }
+    }
+
     #[tokio::test]
     async fn an_address_alone_is_never_safe() {
         for (listen, viewer, expected) in [
-            ("127.0.0.1", "127.0.0.1", true),
-            ("192.168.0.5", "192.168.0.5", true),
-            ("192.168.0.5", "192.168.0.9", false),
+            ("127.0.0.1", "127.0.0.1", WayBack::Page),
+            ("192.168.0.5", "192.168.0.5", WayBack::Page),
+            ("192.168.0.5", "192.168.0.9", WayBack::None),
             // In Tailscale's range, but not addresses that a tailscaled here would know.
-            ("100.127.255.253", "100.127.255.254", false),
+            ("100.127.255.253", "100.127.255.254", WayBack::None),
         ] {
             let authority = Authority::private(SocketAddr::new(listen.parse().unwrap(), 80)).unwrap();
-            assert_eq!(authority.is_safe_from(viewer.parse().unwrap()).await, expected, "{listen} {viewer}");
+            assert_eq!(authority.way_back(viewer.parse().unwrap()).await, expected, "{listen} {viewer}");
         }
     }
 

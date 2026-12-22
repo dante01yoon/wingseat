@@ -3,17 +3,18 @@
 use std::cell::Cell;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
-use crate::auth::{Arrival, Authority, DeviceStatus, Pairing, Seat};
-use crate::gate::Gate;
-use crate::input::InputSink;
+use crate::auth::{Arrival, Authority, DeviceId, DeviceStatus, Pairing, Seat};
+use crate::gate::{AskId, Gate, Status, ToolCall, Verdict};
+use crate::input::{InputEvent, InputSink};
 use crate::log::Log;
 use crate::media::Source;
 use crate::{agent, viewer};
@@ -35,18 +36,101 @@ pub struct Config {
     pub control: Option<Box<dyn InputSink>>,
 }
 
+/// One stay of one viewer, numbered from 1. A connection that has been replaced or revoked holds an old
+/// one.
+pub(crate) type ViewerId = u64;
+const NOBODY: ViewerId = 0;
+
 pub struct Host {
-    gate: Mutex<Gate>,
+    reins: Mutex<Reins>,
+    /// Who watches. Written only under the locks.
+    present: AtomicU64,
+    /// How many times Ctrl-\ was pressed and has not taken effect yet. Raised before waiting for the
+    /// locks, which a long paste can hold. Only [`forget_all`](Self::forget_all) writes it.
+    pending_revokes: AtomicUsize,
     /// Bumped whenever the gate may have changed. Readers take a fresh snapshot.
     changes: watch::Sender<u64>,
     stopped: watch::Sender<bool>,
     launchers: watch::Sender<Launchers>,
-    pub(crate) control: Option<Mutex<Box<dyn InputSink>>>,
+    pub(crate) can_control: bool,
     seat: watch::Sender<Seat>,
-    pub(crate) pairing: Pairing,
+    pairing: Pairing,
     pub(crate) log: Log,
     pub(crate) authority: Authority,
     pub(crate) source: Source,
+}
+
+/// What may run, and what reaches the mouse and keyboard. One value under one lock, so that nobody
+/// loses their turn between the check and the event.
+struct Reins {
+    gate: Gate,
+    control: Option<Box<dyn InputSink>>,
+    /// The latest viewer. Never reused.
+    latest: ViewerId,
+}
+
+/// What the present viewer may do. [`Host::as_viewer`] is the only source, and it holds the locks that
+/// revoking needs. Nothing here may wait.
+pub(crate) struct Viewing<'a> {
+    host: &'a Host,
+    viewer: ViewerId,
+    seat: &'a mut Seat,
+    reins: &'a mut Reins,
+    has_changed: bool,
+}
+
+impl Viewing<'_> {
+    fn gate(&mut self) -> &mut Gate {
+        self.has_changed = true;
+        &mut self.reins.gate
+    }
+
+    pub(crate) fn decide(&mut self, id: AskId, allow: bool) {
+        self.gate().decide(id, allow, Instant::now());
+    }
+
+    pub(crate) fn take_over(&mut self) {
+        self.gate().take_over(Instant::now());
+    }
+
+    pub(crate) fn hand_back(&mut self) {
+        self.gate().hand_back(Instant::now());
+    }
+
+    /// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else
+    /// is dropped, because a few events can still be in flight right after handing back.
+    pub(crate) fn input(&mut self, event: InputEvent) {
+        if let Some(control) = &mut self.reins.control
+            && self.reins.gate.is_humans_turn()
+        {
+            control.send(event, &|| self.host.is_present(self.viewer));
+        }
+    }
+
+    /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.
+    pub(crate) fn stop(&mut self) {
+        self.gate().stop();
+        self.host.stopped.send_replace(true);
+    }
+
+    /// The device has its new secret.
+    pub(crate) fn confirm(&mut self) {
+        self.seat.confirm();
+    }
+
+    pub(crate) fn devices(&mut self) -> Vec<DeviceStatus> {
+        self.seat.list(Instant::now())
+    }
+
+    /// Returns whether the viewer is still one afterwards.
+    pub(crate) fn forget(&mut self, device: DeviceId) -> bool {
+        self.seat.forget(device);
+        if self.seat.is_revoked() {
+            self.host.lose_viewer(self.reins);
+        }
+        self.has_changed = true;
+        !self.seat.is_revoked()
+    }
 }
 
 #[derive(Default)]
@@ -86,11 +170,13 @@ impl Host {
         source: Source,
     ) -> Result<Self> {
         Ok(Self {
-            gate: Mutex::new(Gate::new(patience)),
             changes: watch::Sender::new(0),
             stopped: watch::Sender::new(false),
             launchers: watch::Sender::default(),
-            control: control.map(Mutex::new),
+            can_control: control.is_some(),
+            present: AtomicU64::new(NOBODY),
+            pending_revokes: AtomicUsize::new(0),
+            reins: Mutex::new(Reins { gate: Gate::new(patience), control, latest: NOBODY }),
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
             log,
@@ -101,9 +187,12 @@ impl Host {
 
     /// A host without its servers.
     #[cfg(test)]
-    pub(crate) fn for_test(log: Log) -> Self {
+    pub(crate) fn for_test(name: &str, control: Option<Box<dyn InputSink>>) -> Self {
+        let path = std::env::temp_dir().join(format!("wingseat-{name}-{}", std::process::id()));
+        let log = Log::open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], 0));
-        Self::new(Duration::from_secs(60), None, log, address, Source::TestPattern).unwrap()
+        Self::new(Duration::from_secs(60), control, log, address, Source::TestPattern).unwrap()
     }
 
     /// Runs until the viewer presses Stop. `on_link` receives each new pairing link; there is one
@@ -128,40 +217,182 @@ impl Host {
         result
     }
 
-    /// The only way to touch the gate. Whoever watches [`changes`](Self::changes) is told.
-    pub(crate) fn gate<T>(&self, action: impl FnOnce(&mut Gate) -> T) -> T {
-        let result = action(&mut self.gate.lock().unwrap());
-        self.changes.send_modify(|version| *version += 1);
+    /// The only way to change anything about the reins. Whoever has lost the turn by the end has let go of
+    /// all keys, before anyone else can press one.
+    fn reins<T>(&self, action: impl FnOnce(&mut Reins) -> T) -> T {
+        let mut reins = self.reins.lock().unwrap();
+        let was_humans = reins.gate.is_humans_turn();
+        // A revocation that waits for this lock counts already, so nothing that waits is allowed.
+        if self.is_revoking() {
+            reins.gate.viewer_lost();
+        }
+        let result = action(&mut reins);
+        if was_humans
+            && !reins.gate.is_humans_turn()
+            && let Some(control) = &mut reins.control
+        {
+            control.release_all();
+        }
         result
     }
 
-    pub(crate) fn status(&self) -> Option<crate::gate::Status> {
-        self.gate.lock().unwrap().status(Instant::now())
+    /// Who watches and what may run change together here, so that nobody can act in between. The
+    /// seat's lock always comes first.
+    fn seat_and_reins<T>(&self, action: impl FnOnce(&mut Seat, &mut Reins) -> T) -> T {
+        let mut result = None;
+        self.seat.send_modify(|seat| result = Some(self.reins(|reins| action(seat, reins))));
+        self.changed();
+        result.expect("send_modify calls its argument")
     }
 
-    pub(crate) fn is_humans_turn(&self) -> bool {
-        self.gate.lock().unwrap().is_humans_turn()
+    /// Tells whoever watches [`changes`](Self::changes).
+    fn changed(&self) {
+        self.changes.send_modify(|version| *version += 1);
+    }
+
+    /// The only way for a connection to have any effect. `None` if it is not the viewer any more.
+    pub(crate) fn as_viewer<T>(&self, viewer: ViewerId, act: impl FnOnce(&mut Viewing) -> T) -> Option<T> {
+        let mut result = None;
+        let has_changed = self.seat.send_if_modified(|seat| {
+            self.reins(|reins| {
+                if !self.is_present(viewer) {
+                    return false;
+                }
+                let mut viewing = Viewing { host: self, viewer, seat, reins, has_changed: false };
+                result = Some(act(&mut viewing));
+                viewing.has_changed
+            })
+        });
+        if has_changed {
+            self.changed();
+        }
+        result
+    }
+
+    /// For the agent. It can ask, give up, and collect an answer.
+    pub(crate) fn ask(&self, call: ToolCall, verdict: oneshot::Sender<Verdict>) -> Option<AskId> {
+        let id = self.reins(|reins| reins.gate.ask(call, verdict, Instant::now()));
+        self.changed();
+        id
+    }
+
+    pub(crate) fn withdraw(&self, id: AskId) {
+        self.reins(|reins| reins.gate.withdraw(id));
+        self.changed();
+    }
+
+    pub(crate) fn deliver(&self, id: AskId) -> Verdict {
+        self.reins(|reins| reins.gate.deliver(id))
+    }
+
+    /// `None` if this is not the viewer any more.
+    pub(crate) fn status(&self, viewer: ViewerId) -> Option<Status> {
+        let reins = self.reins.lock().unwrap();
+        self.is_present(viewer).then(|| reins.gate.status(Instant::now())).flatten()
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
     }
 
-    /// The only way to change the seat: under its lock, and waking whoever waits for it.
-    pub(crate) fn seat<T>(&self, action: impl FnOnce(&mut Seat) -> T) -> T {
-        let mut result = None;
-        self.seat.send_modify(|seat| result = Some(action(seat)));
-        result.expect("send_modify calls its argument")
+    /// The only way to become the viewer. `sit` says whether this browser gets the seat.
+    fn admit(&self, sit: impl FnOnce(&mut Seat) -> Arrival) -> Result<ViewerId, Arrival> {
+        self.seat_and_reins(|seat, reins| match sit(seat) {
+            Arrival::Seated(_) => {
+                self.pairing.retire();
+                reins.gate.viewer_paired();
+                reins.latest += 1;
+                self.present.store(reins.latest, Ordering::SeqCst);
+                Ok(reins.latest)
+            }
+            refusal => Err(refusal),
+        })
     }
 
-    /// Lets a known device sit down. It replaces its own earlier connection, never another device's.
-    /// Its secret is checked anew at the moment it gets the seat.
-    pub(crate) async fn come_back(&self, secret: &str, from: Option<IpAddr>) -> Arrival {
+    /// Admits a new device. The token is spent only if the seat is free.
+    pub(crate) fn pair(&self, token: &str, user_agent: &str, from: IpAddr) -> Result<ViewerId, Arrival> {
+        self.admit(|seat| {
+            if !seat.is_taken() && self.pairing.redeem(token) {
+                seat.pair(user_agent, from, Instant::now())
+            } else {
+                Arrival::Unknown
+            }
+        })
+    }
+
+    /// Replaces the token. `None` if someone has the seat: the next one is due when they leave.
+    pub(crate) fn new_token(&self) -> Option<String> {
+        let mut token = None;
+        self.seat.send_if_modified(|seat| {
+            token = (!seat.is_taken()).then(|| self.pairing.renew());
+            false
+        });
+        token
+    }
+
+    /// Forgets every device and voids the unused link. Once it returns, nothing that a viewer allowed
+    /// before can pass the gate's last check, no connection from before has any effect, and a device
+    /// that was just coming back is not the viewer.
+    ///
+    /// Someone may be holding the locks for a long paste. The rest of it is dropped.
+    pub(crate) fn forget_all(&self) {
+        self.request_revoke();
+        self.complete_revoke(Seat::forget_all);
+    }
+
+    /// From here on nobody has any authority, whoever leaves or arrives meanwhile.
+    fn request_revoke(&self) {
+        self.pending_revokes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn complete_revoke(&self, forget: impl FnOnce(&mut Seat)) {
+        self.seat_and_reins(|seat, reins| {
+            forget(seat);
+            self.pairing.retire();
+            self.lose_viewer(reins);
+            self.pending_revokes.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+
+    fn is_revoking(&self) -> bool {
+        self.pending_revokes.load(Ordering::SeqCst) > 0
+    }
+
+    fn lose_viewer(&self, reins: &mut Reins) {
+        reins.gate.viewer_lost();
+        self.present.store(NOBODY, Ordering::SeqCst);
+    }
+
+    /// The one check of whether this viewer may do or see anything. It needs no lock. For a yes that has
+    /// to last, use [`as_viewer`](Self::as_viewer).
+    pub(crate) fn is_present(&self, viewer: ViewerId) -> bool {
+        // In this order: once a revocation is no longer pending, `present` already shows its effect.
+        !self.is_revoking() && self.present.load(Ordering::SeqCst) == viewer
+    }
+
+    /// Frees the seat. Only for the connection that has it, once.
+    pub(crate) fn leave(&self) {
+        self.seat_and_reins(|seat, reins| {
+            self.lose_viewer(reins);
+            seat.stand_up(Instant::now());
+        });
+    }
+
+    /// The device in the seat and what it can come back with. `None` if it was forgotten since it sat
+    /// down.
+    pub(crate) fn seated(&self) -> Option<(DeviceId, String)> {
+        let seat = self.seat.borrow();
+        seat.watching().map(|device| device.id).zip(seat.secret())
+    }
+
+    /// Admits a known device. It replaces its own earlier connection, never another device's. Its
+    /// secret is checked anew at the moment it gets the seat.
+    pub(crate) async fn come_back(&self, secret: &str, from: Option<IpAddr>) -> Result<ViewerId, Arrival> {
         let mut seat = self.seat.subscribe();
         loop {
-            match self.seat(|seat| seat.come_back(secret, from, Instant::now())) {
-                Arrival::Wait => drop(seat.wait_for(|seat| !seat.is_taken()).await),
-                arrival => return arrival,
+            match self.admit(|seat| seat.come_back(secret, from, Instant::now())) {
+                Err(Arrival::Wait) => drop(seat.wait_for(|seat| !seat.is_taken()).await),
+                result => return result,
             }
         }
     }
@@ -174,10 +405,8 @@ impl Host {
         let _ = self.seat.subscribe().wait_for(Seat::is_wanted_back).await;
     }
 
-    /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.
-    pub(crate) fn stop(&self) {
-        self.gate(Gate::stop);
-        self.stopped.send_replace(true);
+    pub(crate) async fn revoked(&self) {
+        let _ = self.seat.subscribe().wait_for(Seat::is_revoked).await;
     }
 
     pub(crate) fn is_stopped(&self) -> bool {
@@ -206,9 +435,303 @@ impl Host {
         let mut tick = tokio::time::interval(EXPIRY_TICK);
         loop {
             tick.tick().await;
-            if self.gate.lock().unwrap().expire(Instant::now()) {
-                self.changes.send_modify(|version| *version += 1);
+            if self.reins(|reins| reins.gate.expire(Instant::now())) {
+                self.changed();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::{Purpose, Vendor};
+    use crate::input::Injector;
+    use objc2_core_foundation::CGRect;
+    use objc2_core_graphics::{CGEvent, CGEventField};
+    use std::sync::OnceLock;
+
+    const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    fn pair(host: &Host) -> ViewerId {
+        host.pair(&host.new_token().expect("the seat is free"), "iPhone", HOME).unwrap()
+    }
+
+    fn ask(host: &Host) -> (AskId, oneshot::Receiver<Verdict>) {
+        let (tx, rx) = oneshot::channel();
+        let call = ToolCall {
+            vendor: Vendor::Claude,
+            purpose: Purpose::Run,
+            tool: "Bash".into(),
+            input: "rm x".into(),
+            cwd: "/".into(),
+        };
+        (host.ask(call, tx).expect("someone watches"), rx)
+    }
+
+    /// A Mac on which Ctrl-\ is pressed at the worst moment: when an event has been checked and is on
+    /// its way. It wins if the locks let it.
+    #[derive(Clone, Default)]
+    struct Unlucky {
+        host: Arc<OnceLock<Arc<Host>>>,
+        seen: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl InputSink for Unlucky {
+        fn send(&mut self, _: InputEvent, _: &dyn Fn() -> bool) {
+            let host = self.host.get().unwrap();
+            let is_open = host.reins.try_lock().is_ok();
+            if is_open {
+                host.forget_all();
+            }
+            self.seen.lock().unwrap().push(if is_open { "input after the revoke" } else { "input" });
+        }
+        fn release_all(&mut self) {
+            self.seen.lock().unwrap().push("release");
+        }
+    }
+
+    impl Unlucky {
+        fn mac(name: &str) -> (Arc<Host>, Self) {
+            let sink = Self::default();
+            let host = Arc::new(Host::for_test(name, Some(Box::new(sink.clone()))));
+            assert!(sink.host.set(host.clone()).is_ok());
+            (host, sink)
+        }
+        fn seen(&self) -> Vec<&'static str> {
+            std::mem::take(&mut self.seen.lock().unwrap())
+        }
+    }
+
+    const KEY: fn(&mut Viewing) = |viewing| viewing.input(InputEvent::Text { text: "x".into() });
+
+    #[test]
+    fn input_in_flight_does_not_outlive_the_revoke() {
+        let (host, mac) = Unlucky::mac("input");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, KEY);
+        assert!(mac.seen().is_empty(), "it is the agent's turn");
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        host.as_viewer(viewer, KEY);
+        assert_eq!(mac.seen(), ["input"], "the revoke cannot come between check and effect");
+        host.forget_all();
+        assert_eq!(mac.seen(), ["release"], "no key stays down");
+        assert_eq!(host.as_viewer(viewer, KEY), None);
+        assert!(mac.seen().is_empty());
+    }
+
+    /// Ctrl-\ comes from another thread at the fifth event of a paste of 2,000.
+    #[test]
+    fn a_long_paste_does_not_hold_up_the_revoke() {
+        let shared = Arc::new(OnceLock::<Arc<Host>>::new());
+        let (tx, typed) = std::sync::mpsc::channel();
+        let (revoking, revoked) = std::sync::mpsc::channel();
+        let (mac, mut count) = (shared.clone(), 0);
+        let post = move |event: &CGEvent| {
+            let key = CGEvent::integer_value_field(Some(event), CGEventField::KeyboardEventKeycode);
+            tx.send((key, CGEvent::r#type(Some(event)))).unwrap();
+            count += 1;
+            if count == 5 {
+                let host = mac.get().unwrap().clone();
+                let revoke = std::thread::spawn({
+                    let host = host.clone();
+                    move || host.forget_all()
+                });
+                // The signal comes at once, or not before the paste has ended.
+                let limit = Instant::now() + Duration::from_secs(2);
+                while host.is_present(1) && Instant::now() < limit {
+                    std::thread::yield_now();
+                }
+                assert!(!revoke.is_finished(), "the locks are held here");
+                revoking.send(revoke).unwrap();
+            }
+        };
+        let sink = Injector::new(post, || CGRect::ZERO);
+        let host = Arc::new(Host::for_test("paste", Some(Box::new(sink))));
+        assert!(shared.set(host.clone()).is_ok());
+        let viewer = pair(&host);
+        assert_eq!(viewer, 1);
+        host.as_viewer(viewer, |viewing| {
+            viewing.take_over();
+            viewing.input(InputEvent::Key { code: "ShiftLeft".into(), down: true });
+            viewing.input(InputEvent::Text { text: "x".repeat(20_000) });
+        });
+        revoked.recv().unwrap().join().unwrap();
+        let events: Vec<_> = typed.try_iter().collect();
+        assert_eq!(events.len(), 6, "Shift, two pieces, and Shift let go");
+        const SHIFT: i64 = 56;
+        assert_eq!((events[0].0, events[5].0), (SHIFT, SHIFT));
+        assert!(host.as_viewer(viewer, |_| ()).is_none());
+
+        host.leave();
+        let next = pair(&host);
+        host.as_viewer(next, KEY);
+        assert_eq!(typed.try_iter().count(), 2, "the next viewer can type");
+    }
+
+    #[tokio::test]
+    async fn leaving_and_coming_back_does_not_get_around_a_pending_revoke() {
+        let (host, mac) = Unlucky::mac("pending-return");
+        let old = pair(&host);
+        host.as_viewer(old, |viewing| viewing.take_over());
+        let (_, secret) = host.seated().unwrap();
+        host.request_revoke();
+        host.leave();
+        let back = host.come_back(&secret, Some(HOME)).await.unwrap();
+        assert!(!host.is_present(back) && host.status(back).is_none());
+        assert_eq!(host.as_viewer(back, KEY), None);
+        host.complete_revoke(Seat::forget_all);
+        assert!(!host.is_present(back));
+        host.leave();
+        assert_eq!(host.come_back(&secret, Some(HOME)).await, Err(Arrival::Unknown));
+        assert!(mac.seen().iter().all(|seen| *seen == "release"));
+        assert!(host.is_present(pair(&host)), "and then it is over");
+    }
+
+    #[test]
+    fn stop_and_a_click_do_nothing_while_a_revoke_is_pending() {
+        let (host, mac) = Unlucky::mac("pending-stop");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        let (device, _) = host.seated().unwrap();
+        host.request_revoke();
+        assert_eq!(host.as_viewer(viewer, KEY), None);
+        assert_eq!(host.as_viewer(viewer, |viewing| viewing.stop()), None);
+        assert_eq!(host.as_viewer(viewer, |viewing| viewing.forget(device)), None);
+        assert!(!host.is_stopped() && host.status(viewer).is_none());
+        assert_eq!(mac.seen(), ["release"]);
+    }
+
+    #[test]
+    fn an_allow_does_not_pass_the_last_check_while_a_revoke_is_pending() {
+        let host = Host::for_test("pending-allow", None);
+        let viewer = pair(&host);
+        let (id, _verdict) = ask(&host);
+        host.as_viewer(viewer, |viewing| viewing.decide(id, true));
+        host.request_revoke();
+        assert!(matches!(host.deliver(id), Verdict::Deny(_)));
+    }
+
+    /// With a second press of Ctrl-\ that the first one does not finish.
+    #[test]
+    fn whoever_pairs_while_a_revoke_is_pending_may_do_nothing() {
+        let host = Host::for_test("pending-pair", None);
+        host.request_revoke();
+        host.request_revoke();
+        let first = pair(&host);
+        assert!(!host.is_present(first));
+        assert_eq!(host.as_viewer(first, |viewing| viewing.stop()), None);
+        host.complete_revoke(Seat::forget_all);
+        host.leave();
+
+        let second = pair(&host);
+        assert!(!host.is_present(second), "one more is pending");
+        assert!(host.status(second).is_none());
+        host.complete_revoke(Seat::forget_all);
+        host.leave();
+        assert!(!host.is_stopped() && host.is_present(pair(&host)));
+    }
+
+    #[test]
+    fn handing_back_lets_go_and_drops_what_comes_after() {
+        let (host, mac) = Unlucky::mac("hand-back");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        host.as_viewer(viewer, KEY);
+        host.as_viewer(viewer, |viewing| viewing.hand_back());
+        host.as_viewer(viewer, KEY);
+        assert_eq!(mac.seen(), ["input", "release"]);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        host.as_viewer(viewer, |viewing| viewing.stop());
+        assert_eq!(mac.seen(), ["release"]);
+    }
+
+    #[test]
+    fn a_viewer_that_forgets_itself_has_let_go() {
+        let (host, mac) = Unlucky::mac("itself");
+        let viewer = pair(&host);
+        let (device, _) = host.seated().unwrap();
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        assert_eq!(host.as_viewer(viewer, |viewing| viewing.forget(device)), Some(false));
+        assert_eq!(host.as_viewer(viewer, KEY), None);
+        assert_eq!(mac.seen(), ["release"]);
+    }
+
+    #[test]
+    fn a_viewer_that_left_has_let_go() {
+        let (host, mac) = Unlucky::mac("left");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        host.leave();
+        assert_eq!(host.as_viewer(viewer, KEY), None);
+        assert_eq!(mac.seen(), ["release"]);
+    }
+
+    #[test]
+    fn a_connection_from_before_neither_acts_for_the_next_viewer_nor_lets_go_of_its_keys() {
+        let (host, mac) = Unlucky::mac("successor");
+        let old = pair(&host);
+        host.as_viewer(old, |viewing| viewing.take_over());
+        host.forget_all();
+        host.leave();
+        let new = pair(&host);
+        host.as_viewer(new, KEY);
+        assert_eq!(mac.seen(), ["release", "input"], "the pause has stayed, and the old keys are up");
+        let late: [fn(&mut Viewing); 7] = [
+            KEY,
+            |viewing| viewing.stop(),
+            |viewing| viewing.hand_back(),
+            |viewing| viewing.take_over(),
+            |viewing| viewing.decide(1, false),
+            |viewing| {
+                viewing.forget(2);
+            },
+            |viewing| viewing.confirm(),
+        ];
+        for act in late {
+            assert_eq!(host.as_viewer(old, act), None);
+        }
+        assert!(host.status(old).is_none());
+        assert!(mac.seen().is_empty() && !host.is_stopped());
+        assert!(host.as_viewer(new, |viewing| viewing.devices().len() == 1).unwrap());
+    }
+
+    /// No link is valid while someone has the seat, but should one ever be, it survives.
+    #[test]
+    fn a_token_is_not_spent_while_the_seat_is_taken() {
+        let host = Host::for_test("busy", None);
+        pair(&host);
+        assert_eq!(host.new_token(), None);
+        let token = host.pairing.renew();
+        assert!(host.pair(&token, "iPad", HOME).is_err());
+        host.leave();
+        assert!(host.pair(&token, "iPad", HOME).is_ok());
+    }
+
+    #[test]
+    fn a_stop_in_flight_does_not_outlive_the_revoke() {
+        let host = Host::for_test("stop", None);
+        let viewer = pair(&host);
+        host.forget_all();
+        assert_eq!(host.as_viewer(viewer, |viewing| viewing.stop()), None);
+        assert!(!host.is_stopped());
+        host.leave();
+        assert_eq!(host.as_viewer(pair(&host), |viewing| viewing.stop()), Some(()));
+        assert!(host.is_stopped());
+    }
+
+    /// The hook has its allow and is about to have it delivered.
+    #[test]
+    fn an_allow_does_not_pass_the_last_check_after_the_revoke() {
+        let host = Host::for_test("allow", None);
+        let viewer = pair(&host);
+        let (id, _answer) = ask(&host);
+        host.as_viewer(viewer, |viewing| viewing.decide(id, true));
+        host.request_revoke();
+        host.complete_revoke(|seat| {
+            seat.forget_all();
+            assert!(host.reins.try_lock().is_err(), "a delivery could slip in here");
+        });
+        assert!(matches!(host.deliver(id), Verdict::Deny(_)));
     }
 }

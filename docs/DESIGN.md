@@ -1,6 +1,6 @@
 # Design
 
-Why Wingseat has the shape it has, up to milestone 1. Two independent designs and a spike came before milestone 0. This is what survived.
+Why Wingseat has the shape it has, up to milestone 2. Two independent designs and a spike came before milestone 0. This is what survived.
 
 ## Three processes, two channels
 
@@ -19,7 +19,7 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 `Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one.
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 19 ways to break the checks on who may act and see, for the unit tests.
 
 ## Why a PreToolUse command hook
 
@@ -74,10 +74,31 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 
 | Way back | Verdict |
 |---|---|
-| Random secret per device, kept only in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| Random secret per device, in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| The same secret in the tab's `sessionStorage` | **Chosen for connections from other tailnet nodes**, so that a reload works. Not on this Mac, where the agent can read the browser's files. A proxy on another node [hides that](THREAT_MODEL.md#coming-back-without-a-new-link) |
+| `localStorage` or IndexedDB | Outlives the tab, and every tab at the address can read it. That buys nothing a reload needs |
+| A key that JavaScript cannot export (WebCrypto) | Needs HTTPS or localhost, so not the page over Tailscale. On localhost the key would still be in the browser's files |
 | WebAuthn (Face ID) | Stronger: the secret never leaves the phone. But it needs HTTPS or localhost, a list of keys the agent must not edit, and a scan after every short interruption. Still a good idea for the approval itself |
 | HTTPS through `tailscale serve` | The agent can reconfigure it, and would then sit in the middle |
 | A cookie | Goes to every port on the Mac |
+
+`WayBack` in `src/auth.rs` has three values: none, page and tab. The host works it out for each connection and says it first, so the page cannot store or send a secret on its own judgement.
+
+The seat and the gate have a lock each, always taken in that order. The mouse and keyboard are behind the gate's lock. Admitting a viewer and forgetting devices hold both locks, so nothing happens between the two halves of a revocation.
+
+The host numbers its viewers. A connection can do something only through `Host::as_viewer`, which takes both locks, checks the number, and lends out the actions: decide, take over, hand back, input, stop, forget. The gate and the input are private to `src/host.rs`, so a message handler that skips the check does not compile. When the human's turn ends for any reason, all keys and buttons are let go under the same lock, before a next viewer can press one.
+
+Two things cannot wait for the locks. A long paste holds them itself, and the video should not contend for them. So the check itself needs no lock. `Host::is_present` reads two atomics: who the viewer is, and how many revocations are pending. Only Ctrl-\ writes the second. It counts itself in before it waits for the locks, and out once everything is forgotten. Until then nobody is present, whoever leaves, comes back or pairs meanwhile, and whoever takes the gate's lock to change anything drops what was allowed.
+
+`Host::as_viewer` and the status use the same check under the lock, a paste before every keystroke, and the video before every packet. So Ctrl-\ waits for one keystroke at most, a press and its release, plus letting go of what is held.
+
+A replaced tab does not try again by itself. Two live tabs would then take the seat from each other forever. It keeps its secret and asks for a reload, or for a new link where a reload would not work.
+
+A secret is replaced each time it is used, with one step in between. The host keeps the old one until the first ping after the new one was sent, because the page stores the new one before it pings. Without that step, a phone that loses its network at the wrong moment would need a new link. Until that ping, the old secret always leads to the same new one. Tabs that replace each other quickly then all hold a secret that still works, whichever of them is left.
+
+The Mac prints a link only when the seat is free. After Ctrl-\ that is once the old connection has ended, so the link normally works from the moment it is visible. The exception is a known device that comes back between the moment the link is made and the moment it is printed. It takes the seat, and the link on the screen is already void. The next one is printed when that device leaves.
+
+Ctrl-\ is the signal for taking back all devices because it needs no reading from the terminal, which would suspend a host in the background, and no command on the agent's socket.
 
 The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
 
@@ -110,5 +131,5 @@ Releases are built for Apple silicon only, because we have no Intel Mac to test 
 - One viewer, the main display, no audio.
 - Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
-- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and has to connect again with a new link to get the picture back.
+- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.
