@@ -497,6 +497,16 @@ mod tests {
     }
 
     #[test]
+    fn a_viewer_that_left_has_let_go() {
+        let (host, mac) = Unlucky::mac("left");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        host.leave();
+        assert_eq!(host.as_viewer(viewer, KEY), None);
+        assert_eq!(mac.seen(), ["release"]);
+    }
+
+    #[test]
     fn a_connection_from_before_neither_acts_for_the_next_viewer_nor_lets_go_of_its_keys() {
         let (host, mac) = Unlucky::mac("successor");
         let old = pair(&host);
