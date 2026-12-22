@@ -48,7 +48,7 @@ While it runs:
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
 - **Stop session** kills the agent and the command it is running, then ends the host.
-- **Session** lists what the agent asked for, and the devices that can come back. The same list is in `~/.wingseat/actions.jsonl`.
+- **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`.
 
 On a phone with control: tap to click, swipe to scroll, hold and move to drag, hold and let go to right-click, pinch to zoom, and **Keyboard** to type.
 

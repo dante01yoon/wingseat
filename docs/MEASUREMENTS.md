@@ -49,6 +49,10 @@ Every number is a round trip on a single clock, so it is an upper bound:
 
 Neither covers a mobile network or a real phone. The time the agent itself takes to start its hook is not included.
 
+## Real input
+
+`bench/input.mjs` drives the page and watches a window of its own on the Mac's 1920x1080 display. In the one run so far, the cursor landed 1.4 points from its target. A double click, a drag, a scroll, a letter, a shifted digit, and "안녕 👋" sent as on-screen keyboard text all arrived. We did not try other keyboard layouts or a Korean input method.
+
 ## Random sessions
 
 `cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in under a second. They make 98,277 calls: 1,956 were allowed and ran, 79,990 were refused, and the rest were withdrawn, routine or unfinished. The test found no call that ran without a human's Allow for that call. These trials cover the gate, not the processes around it. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.

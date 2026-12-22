@@ -102,4 +102,4 @@ Releases are built for Apple silicon only, because we have no Intel Mac to test 
 - Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
 - Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told and has to reload the page.
-- Real mouse and keyboard events have not been confirmed end to end. Unit tests check the events we build, but `bench/input.mjs`, which posts them, waits for an idle Mac and has not had one. Nothing has run on a Retina display either.
+- Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.
