@@ -1,0 +1,147 @@
+//! The agent's side of the gate: a Unix socket that can ask, wait and be stopped. Nothing else.
+//!
+//! The protocol is one JSON line per message. No message approves, pairs, or reads viewer state,
+//! so a process holding this socket gains nothing beyond asking. That matters because the agent
+//! runs as the same user and can always open it.
+
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::oneshot;
+use tokio::time::timeout;
+
+use crate::gate::{ToolCall, Verdict};
+use crate::host::Host;
+
+const MAX_REQUEST: u64 = 1024 * 1024;
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    /// The JSON Claude Code gave the hook, unchanged.
+    Ask { hook: HookInput },
+    /// Sent by the launcher, which keeps the connection open to learn when to stop the agent.
+    Supervise,
+}
+
+/// The fields we use from a `PreToolUse` or `PreSkillShellCommand` event.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct HookInput {
+    pub tool_name: String,
+    pub tool_input: Value,
+    pub cwd: String,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Reply {
+    Allow,
+    Pass,
+    Deny { reason: String },
+    Supervising,
+    Stop,
+}
+
+impl From<Verdict> for Reply {
+    fn from(verdict: Verdict) -> Self {
+        match verdict {
+            Verdict::Allow => Self::Allow,
+            Verdict::Pass => Self::Pass,
+            Verdict::Deny(reason) => Self::Deny { reason: reason.into() },
+        }
+    }
+}
+
+pub fn default_socket() -> Result<PathBuf> {
+    let home = std::env::var_os("HOME").context("HOME is not set")?;
+    Ok(Path::new(&home).join(".wingseat/agent.sock"))
+}
+
+/// Binds the socket, taking over the path only if no live host answers on it.
+pub async fn listen(path: &Path) -> Result<UnixListener> {
+    let directory = path.parent().context("the socket path has no directory")?;
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(directory)?;
+    if UnixStream::connect(path).await.is_ok() {
+        bail!("another wingseat host is already running on {}", path.display());
+    }
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+pub async fn serve(listener: UnixListener, host: Arc<Host>) -> Result<()> {
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let host = host.clone();
+        tokio::spawn(async move {
+            // An error here means the other end went away; the ask, if any, is withdrawn.
+            let _ = handle(stream, &host).await;
+        });
+    }
+}
+
+async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(reader.take(MAX_REQUEST));
+    let mut line = String::new();
+    timeout(REQUEST_TIMEOUT, reader.read_line(&mut line)).await??;
+
+    let reply = match serde_json::from_str(&line) {
+        Err(_) => Reply::Deny { reason: "Wingseat could not understand the request.".into() },
+        Ok(Request::Ask { hook }) => tokio::select! {
+            verdict = ask(host, hook) => verdict.into(),
+            _ = hung_up(&mut reader) => return Ok(()),
+        },
+        Ok(Request::Supervise) => {
+            send(&mut writer, &Reply::Supervising).await?;
+            tokio::select! {
+                _ = host.stopped() => Reply::Stop,
+                _ = hung_up(&mut reader) => return Ok(()),
+            }
+        }
+    };
+    send(&mut writer, &reply).await
+}
+
+async fn ask(host: &Host, hook: HookInput) -> Verdict {
+    let call = ToolCall { tool: hook.tool_name, input: hook.tool_input, cwd: hook.cwd };
+    let (tx, rx) = oneshot::channel();
+    let id = host.gate(|gate| gate.ask(call, tx, Instant::now()));
+    let _withdraw = id.map(|id| Withdraw { host, id });
+    rx.await.unwrap_or(Verdict::Deny("Wingseat dropped the request."))
+}
+
+/// Takes the ask off the viewer's screen when the hook stops waiting, for whatever reason.
+struct Withdraw<'a> {
+    host: &'a Host,
+    id: u64,
+}
+
+impl Drop for Withdraw<'_> {
+    fn drop(&mut self) {
+        self.host.gate(|gate| gate.withdraw(self.id));
+    }
+}
+
+/// Clients send one line and then only listen, so any further read means they are done.
+async fn hung_up(reader: &mut (impl AsyncReadExt + Unpin)) {
+    let _ = reader.read_u8().await;
+}
+
+async fn send(writer: &mut (impl AsyncWriteExt + Unpin), reply: &Reply) -> Result<()> {
+    let mut line = serde_json::to_vec(reply)?;
+    line.push(b'\n');
+    Ok(writer.write_all(&line).await?)
+}

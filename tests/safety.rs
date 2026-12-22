@@ -1,0 +1,271 @@
+//! One test per safety promise, end to end: the action is blocked unless a paired human allowed it.
+
+mod common;
+
+use std::process::Stdio;
+use std::time::Duration;
+
+use common::*;
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::Command;
+use tokio_tungstenite::tungstenite::{Error, Message};
+
+#[tokio::test]
+async fn allow_lets_exactly_one_action_through() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let first = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(first).await;
+
+    // The same command again is a new question, and an old answer does not fit it.
+    let second = hook(&host.socket, "Bash").await;
+    let next = viewer.status(|s| s["asks"][0]["id"].as_u64().is_some_and(|next| next != id)).await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    viewer.send(json!({ "type": "decide", "id": next["asks"][0]["id"], "allow": false })).await;
+    assert_blocked(second, "denied").await;
+}
+
+#[tokio::test]
+async fn timeout_blocks() {
+    let mut host = TestHost::start(Duration::from_millis(300), None).await;
+    let mut viewer = host.pair().await;
+    let hook = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+    assert_blocked(hook, "Nobody answered in time").await;
+}
+
+#[tokio::test]
+async fn nobody_watching_blocks() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    host.link().await;
+    assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
+}
+
+#[tokio::test]
+async fn viewer_disconnect_blocks() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let hook = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+    drop(viewer);
+    assert_blocked(hook, "viewer disconnected").await;
+}
+
+/// A phone that lost its network does not close the connection. It just goes quiet.
+#[tokio::test]
+async fn silent_viewer_counts_as_disconnected() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let hook = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+    assert_blocked(hook, "viewer disconnected").await;
+}
+
+#[tokio::test]
+async fn host_crash_blocks() {
+    let socket = fresh_socket();
+    let mut host = Command::new(WINGSEAT)
+        .args(["host", "--socket"])
+        .arg(&socket)
+        .args(["--listen", "127.0.0.1:0", "--test-pattern"])
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(host.stdout.take().unwrap()).lines();
+    let link = Link::parse(&output.next_line().await.unwrap().unwrap());
+    let mut viewer = Viewer::pair(&link).await;
+    let waiting = hook(&socket, "Bash").await;
+    viewer.waiting_ask().await;
+
+    host.kill().await.unwrap(); // SIGKILL
+    assert_blocked(waiting, "went away without answering").await;
+    assert!(socket.exists(), "a crash leaves the socket file behind");
+    assert_blocked(hook(&socket, "Bash").await, "host is not running").await;
+}
+
+#[tokio::test]
+async fn malformed_viewer_messages_end_the_viewer_and_block() {
+    let not_messages = [
+        Message::text("{"),
+        Message::text(r#"{"type":"approve_everything"}"#),
+        Message::text(r#"{"type":"decide","id":1}"#),
+        Message::text(r#"{"type":"decide","id":1,"allow":"yes"}"#),
+        Message::text(r#"{"type":"decide","id":1,"allow":true,"extra":1}"#),
+        Message::binary(vec![0u8; 8]),
+        Message::text("x".repeat(65 * 1024)),
+    ];
+    for message in not_messages {
+        let mut host = TestHost::start(PATIENT, None).await;
+        let mut viewer = host.pair().await;
+        let hook = hook(&host.socket, "Bash").await;
+        assert_eq!(viewer.waiting_ask().await, 1);
+        viewer.send_raw(message).await;
+        assert_blocked(hook, "viewer disconnected").await;
+    }
+}
+
+#[tokio::test]
+async fn malformed_agent_messages_block() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let _viewer = host.pair().await;
+    for line in ["", "null", "{", r#"{"type":"ask"}"#, r#"{"type":"ask","hook":{"tool_name":"Read"}}"#] {
+        assert_eq!(agent_line(&host.socket, line).await.0["type"], "deny", "{line}");
+    }
+    for stdin in ["", "not json", r#"{"tool_name":"Read"}"#] {
+        assert_blocked(hook_with_stdin(&host.socket, stdin).await, "unreadable hook input").await;
+    }
+}
+
+#[tokio::test]
+async fn malformed_host_replies_block() {
+    use tokio::io::AsyncWriteExt;
+    for reply in [
+        "",
+        "\n",
+        "allow\n",
+        "{\"type\":\"allow\"",
+        "{\"type\":\"supervising\"}\n",
+        "{\"verdict\":\"allow\"}\n",
+    ] {
+        let socket = fresh_socket();
+        let listener = wingseat::agent::listen(&socket).await.unwrap();
+        let hook = hook(&socket, "Bash").await;
+        let (mut stream, _) = listener.accept().await.unwrap();
+        BufReader::new(&mut stream).read_line(&mut String::new()).await.unwrap();
+        stream.write_all(reply.as_bytes()).await.unwrap();
+        drop(stream);
+        assert_blocked(hook, "Wingseat").await;
+    }
+}
+
+/// Everything the agent can reach, asked for everything it could try.
+#[tokio::test]
+async fn the_agent_cannot_obtain_the_credential_or_approve() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    for path in
+        ["/", "/viewer.js", "/pure.js", "/video.js", "/input.js", "/style.css", "/ws", "/token", "/../x"]
+    {
+        let response = link.get(path, &link.address).await;
+        assert!(!response.contains(&link.token), "{path} leaks the token");
+        assert!(!response.to_lowercase().contains("set-cookie"), "{path} sets a cookie");
+    }
+
+    let mut viewer = Viewer::pair(&link).await;
+    let hook = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    let pair = json!({ "type": "pair", "token": link.token });
+    let decide = json!({ "type": "decide", "id": id, "allow": true });
+
+    // The agent socket does not know the viewer's words.
+    for message in [&pair, &decide, &json!({ "type": "status" }), &json!({ "type": "hand_back" })] {
+        let (reply, _) = agent_line(&host.socket, &message.to_string()).await;
+        assert_eq!(reply["type"], "deny");
+        assert!(!reply.to_string().contains(&link.token));
+    }
+    // On the viewer's socket, a used token, a wrong one, or none at all gets nowhere.
+    for first in [&pair, &json!({ "type": "pair", "token": "" }), &decide] {
+        let mut intruder = link.connect_properly().await;
+        intruder.send(first.clone()).await;
+        assert_eq!(intruder.next().await, None);
+    }
+
+    // After all that the action is still waiting for the real viewer.
+    viewer.send(json!({ "type": "decide", "id": id, "allow": false })).await;
+    assert_blocked(hook, "denied").await;
+}
+
+#[tokio::test]
+async fn foreign_origins_and_hosts_are_refused() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let own = format!("http://{}", link.address);
+    let port = link.address.split_once(':').unwrap().1;
+    let rebound = format!("evil.example:{port}");
+    let attempts = [
+        (link.address.as_str(), Some("http://evil.example")),
+        (link.address.as_str(), Some("http://127.0.0.1:3000")),
+        (link.address.as_str(), None),
+        (rebound.as_str(), Some(own.as_str())),
+        (rebound.as_str(), Some(&*format!("http://{rebound}"))),
+    ];
+    for (host, origin) in attempts {
+        match link.connect(host, origin).await {
+            Err(Error::Http(response)) => assert_eq!(response.status(), 403, "{host} {origin:?}"),
+            other => panic!("{host} {origin:?} was not refused: {:?}", other.is_ok()),
+        }
+    }
+    assert!(link.get("/", &rebound).await.starts_with("HTTP/1.1 403"));
+    assert!(link.get("/", &link.address).await.starts_with("HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn input_needs_the_grant_at_the_mac_and_the_turn_in_the_browser() {
+    let click = json!({ "type": "input", "event": {
+        "kind": "button", "at": [0.5, 0.5], "button": "left", "down": true, "clicks": 1 } });
+
+    let recorder = Recorder::default();
+    let mut host = TestHost::start(PATIENT, Some(recorder.clone())).await;
+    let mut viewer = host.pair().await;
+    viewer.send(click.clone()).await;
+    viewer.settle().await;
+    assert!(recorder.take().is_empty(), "the agent has the turn");
+
+    viewer.send(json!({ "type": "take_over" })).await;
+    viewer.send(click.clone()).await;
+    viewer.settle().await;
+    assert_eq!(recorder.take().len(), 1);
+
+    viewer.send(json!({ "type": "hand_back" })).await;
+    viewer.send(click.clone()).await;
+    viewer.settle().await;
+    assert_eq!(recorder.take(), ["release"]);
+
+    viewer.send(json!({ "type": "take_over" })).await;
+    viewer.settle().await;
+    drop(viewer);
+    host.link().await;
+    assert_eq!(recorder.take(), ["release"], "a lost viewer leaves nothing held down");
+
+    let mut view_only = TestHost::start(PATIENT, None).await;
+    let mut viewer = view_only.pair().await;
+    viewer.send(json!({ "type": "take_over" })).await;
+    let status = viewer.status(|status| status["turn"] == "human").await;
+    assert_eq!(status["can_control"], false);
+}
+
+#[tokio::test]
+async fn the_humans_turn_pauses_the_agent() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    viewer.send(json!({ "type": "take_over" })).await;
+    let mut read = hook(&host.socket, "Read").await;
+    let held = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": held, "allow": true })).await;
+    viewer.settle().await;
+    assert!(read.try_wait().unwrap().is_none(), "even a routine call waits");
+
+    viewer.send(json!({ "type": "hand_back" })).await;
+    let output = read.wait_with_output().await.unwrap();
+    assert_eq!((output.status.code(), output.stdout.len()), (Some(0), 0), "passes without an opinion");
+}
+
+#[tokio::test]
+async fn stop_blocks_everything_and_ends_the_host() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let (reply, mut launcher) = agent_line(&host.socket, r#"{"type":"supervise"}"#).await;
+    assert_eq!(reply["type"], "supervising");
+    let waiting = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+
+    viewer.send(json!({ "type": "stop" })).await;
+    assert_eq!(read_line(&mut launcher).await["type"], "stop");
+    assert_blocked(waiting, "stopped this session").await;
+    host.task.await.unwrap().unwrap();
+    assert_blocked(hook(&host.socket, "Read").await, "host is not running").await;
+}
