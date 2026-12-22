@@ -1,5 +1,5 @@
 import { forwardInput } from "./input.js";
-import { describe, percentile, reveal } from "./pure.js";
+import { describe, heading, percentile, reveal } from "./pure.js";
 import { ScreenVideo } from "./video.js";
 
 const PING_MS = 1000;
@@ -98,7 +98,7 @@ function renderAsks(isHuman) {
 function addCard(ask) {
   const card = $("ask").content.firstElementChild.cloneNode(true);
   card.dataset.id = ask.id;
-  card.querySelector("h2").textContent = `Allow ${reveal(ask.tool)}?`;
+  card.querySelector("h2").textContent = heading(ask);
   card.querySelector("pre").textContent = describe(ask.input);
   card.querySelector(".where").textContent = `in ${reveal(ask.cwd)}`;
   card.querySelector(".allow").onclick = () => send("decide", { id: ask.id, allow: true });

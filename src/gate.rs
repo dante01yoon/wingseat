@@ -7,18 +7,43 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
-/// Tools that only read or plan. Every other tool, including any we have never heard of, asks.
-const ROUTINE_TOOLS: [&str; 4] = ["Read", "Glob", "Grep", "TodoWrite"];
+/// Whose agent is asking.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Vendor {
+    Claude,
+    Codex,
+}
+
+impl Vendor {
+    /// Tools that only read or plan. Every other tool, including any we have never heard of, asks.
+    /// Codex reads files with shell commands, so it has fewer of these and asks more often.
+    fn routine_tools(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude => &["Read", "Glob", "Grep", "TodoWrite"],
+            Self::Codex => &["view_image", "clockcurr_time", "clocksleep", "get_goal", "list_agent_models"],
+        }
+    }
+}
+
+/// What an agent wants to do with a tool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Run,
+    /// Codex wants more than its own sandbox or rules give this call.
+    Escalate,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// A human allowed this one call.
     Allow,
-    /// Not ours to judge. Claude Code's own permission rules still apply.
+    /// Not ours to judge. The agent's own permission rules still apply.
     Pass,
     Deny(&'static str),
 }
@@ -32,6 +57,8 @@ const STOPPED: Verdict = Verdict::Deny("The human stopped this session.");
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolCall {
+    pub vendor: Vendor,
+    pub purpose: Purpose,
     pub tool: String,
     pub input: Value,
     pub cwd: String,
@@ -207,7 +234,7 @@ impl Gate {
 }
 
 fn is_routine(call: &ToolCall) -> bool {
-    ROUTINE_TOOLS.contains(&call.tool.as_str())
+    call.purpose == Purpose::Run && call.vendor.routine_tools().contains(&call.tool.as_str())
 }
 
 #[cfg(test)]
@@ -230,8 +257,17 @@ mod tests {
         }
 
         fn ask(&mut self, tool: &str) -> (Option<AskId>, oneshot::Receiver<Verdict>) {
+            self.ask_as(Vendor::Claude, Purpose::Run, tool)
+        }
+
+        fn ask_as(
+            &mut self,
+            vendor: Vendor,
+            purpose: Purpose,
+            tool: &str,
+        ) -> (Option<AskId>, oneshot::Receiver<Verdict>) {
             let (tx, rx) = oneshot::channel();
-            let call = ToolCall { tool: tool.into(), input: Value::Null, cwd: "/".into() };
+            let call = ToolCall { vendor, purpose, tool: tool.into(), input: Value::Null, cwd: "/".into() };
             (self.gate.ask(call, tx, self.now), rx)
         }
 
@@ -263,6 +299,9 @@ mod tests {
         assert_eq!(b.ask("Read").1.try_recv(), Ok(Verdict::Pass));
         assert!(b.ask("mcp__anything__at_all").0.is_some());
         assert!(b.ask("read").0.is_some(), "names are matched exactly");
+        assert!(b.ask_as(Vendor::Codex, Purpose::Run, "Read").0.is_some(), "Codex has no such tool");
+        assert_eq!(b.ask_as(Vendor::Codex, Purpose::Run, "view_image").1.try_recv(), Ok(Verdict::Pass));
+        assert!(b.ask_as(Vendor::Codex, Purpose::Escalate, "view_image").0.is_some());
     }
 
     #[test]

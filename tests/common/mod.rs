@@ -176,17 +176,22 @@ pub fn fresh_socket() -> PathBuf {
 
 /// Starts the real hook the way Claude Code does, about to run `tool`.
 pub async fn hook(socket: &Path, tool: &str) -> Child {
-    let input = json!({
-        "session_id": "s", "hook_event_name": "PreToolUse", "cwd": "/tmp", "permission_mode": "bypassPermissions",
-        "tool_name": tool, "tool_input": { "command": "rm important.txt" },
-    });
-    hook_with_stdin(socket, &input.to_string()).await
+    hook_of("claude", "PreToolUse", socket, tool).await
 }
 
-pub async fn hook_with_stdin(socket: &Path, stdin: &str) -> Child {
+pub async fn hook_of(vendor: &str, event: &str, socket: &Path, tool: &str) -> Child {
+    let input = json!({
+        "session_id": "s", "hook_event_name": event, "cwd": "/tmp", "permission_mode": "bypassPermissions",
+        "tool_name": tool, "tool_input": { "command": "rm important.txt" },
+    });
+    hook_with_stdin(vendor, socket, &input.to_string()).await
+}
+
+pub async fn hook_with_stdin(vendor: &str, socket: &Path, stdin: &str) -> Child {
     let mut child = Command::new(WINGSEAT)
         .args(["hook", "--socket"])
         .arg(socket)
+        .arg(vendor)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -197,7 +202,7 @@ pub async fn hook_with_stdin(socket: &Path, stdin: &str) -> Child {
     child
 }
 
-/// Exit code 2 is the one way to be sure Claude Code does not run the tool.
+/// Exit code 2 with a reason is the one way to be sure neither agent runs the tool.
 pub async fn assert_blocked(hook: Child, reason: &str) {
     let output = finish(hook).await;
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -206,15 +211,16 @@ pub async fn assert_blocked(hook: Child, reason: &str) {
     assert!(output.stdout.is_empty());
 }
 
-pub async fn assert_allowed(hook: Child) {
+pub async fn assert_allowed(hook: Child) -> Value {
     let output = finish(hook).await;
     assert_eq!(output.status.code(), Some(0));
     let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(decision["hookSpecificOutput"]["permissionDecision"], "allow");
     assert_eq!(decision["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    decision["hookSpecificOutput"].clone()
 }
 
-async fn finish(hook: Child) -> Output {
+pub async fn finish(hook: Child) -> Output {
     timeout(Duration::from_secs(15), hook.wait_with_output()).await.expect("the hook finishes").unwrap()
 }
 

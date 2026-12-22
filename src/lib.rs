@@ -3,6 +3,8 @@
 
 pub mod agent;
 mod auth;
+mod claude;
+mod codex;
 pub mod gate;
 pub mod hook;
 pub mod host;

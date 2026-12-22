@@ -18,24 +18,29 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-use crate::gate::{ToolCall, Verdict};
+use crate::gate::{Purpose, ToolCall, Vendor, Verdict};
 use crate::host::Host;
 
 const MAX_REQUEST: u64 = 1024 * 1024;
+/// Codex raises this when a call needs more than its sandbox allows.
+pub const PERMISSION_REQUEST: &str = "PermissionRequest";
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
-    /// The JSON Claude Code gave the hook, unchanged.
-    Ask { hook: HookInput },
+    Ask {
+        vendor: Vendor,
+        hook: HookInput,
+    },
     /// Sent by the launcher, which keeps the connection open to learn when to stop the agent.
     Supervise,
 }
 
-/// The fields we use from a `PreToolUse` or `PreSkillShellCommand` event.
+/// The fields we use from the JSON an agent gives its hook. Both vendors use these names.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct HookInput {
+    pub hook_event_name: String,
     pub tool_name: String,
     pub tool_input: Value,
     pub cwd: String,
@@ -100,8 +105,8 @@ async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
 
     let reply = match serde_json::from_str(&line) {
         Err(_) => Reply::Deny { reason: "Wingseat could not understand the request.".into() },
-        Ok(Request::Ask { hook }) => tokio::select! {
-            verdict = ask(host, hook) => verdict.into(),
+        Ok(Request::Ask { vendor, hook }) => tokio::select! {
+            verdict = ask(host, vendor, hook) => verdict.into(),
             _ = hung_up(&mut reader) => return Ok(()),
         },
         Ok(Request::Supervise) => {
@@ -115,8 +120,12 @@ async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
     send(&mut writer, &reply).await
 }
 
-async fn ask(host: &Host, hook: HookInput) -> Verdict {
-    let call = ToolCall { tool: hook.tool_name, input: hook.tool_input, cwd: hook.cwd };
+async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
+    let purpose = match hook.hook_event_name.as_str() {
+        PERMISSION_REQUEST => Purpose::Escalate,
+        _ => Purpose::Run,
+    };
+    let call = ToolCall { vendor, purpose, tool: hook.tool_name, input: hook.tool_input, cwd: hook.cwd };
     let (tx, rx) = oneshot::channel();
     let id = host.gate(|gate| gate.ask(call, tx, Instant::now()));
     let _withdraw = id.map(|id| Withdraw { host, id });

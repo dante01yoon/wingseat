@@ -20,6 +20,14 @@ export function describe(input) {
   return reveal(isPlainCommand ? command : JSON.stringify(input, null, 2));
 }
 
+const VENDORS = { claude: "Claude", codex: "Codex" };
+
+/** @param {{vendor: string, purpose: string, tool: string}} ask */
+export const heading = ({ vendor, purpose, tool }) =>
+  purpose === "escalate"
+    ? `Let ${VENDORS[vendor]} use ${reveal(tool)} outside its own sandbox?`
+    : `Let ${VENDORS[vendor]} use ${reveal(tool)}?`;
+
 /**
  * Where a pointer is on the Mac's screen, as fractions of its width and height. The video is
  * letterboxed inside its element (`object-fit: contain`). Null on the black bars.

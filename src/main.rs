@@ -4,6 +4,7 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use wingseat::gate::Vendor;
 use wingseat::host::{Config, Host};
 use wingseat::input::{Injector, InputSink};
 use wingseat::media::Source;
@@ -19,9 +20,10 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
       --test-pattern   stream a synthetic picture instead of the screen
 
   wingseat claude [ARGS...]
-      Run Claude Code with every risky action waiting for the viewer. Use another terminal.
+  wingseat codex [ARGS...]
+      Run Claude Code or Codex with every risky action waiting for the viewer. Use another terminal.
 
-Both take --socket PATH before other options to use a socket other than ~/.wingseat/agent.sock.";
+All take --socket PATH before other options to use a socket other than ~/.wingseat/agent.sock.";
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
 const PATIENCE: Duration = Duration::from_secs(120);
@@ -33,17 +35,27 @@ fn main() -> Result<ExitCode> {
         Some(_) => PathBuf::from(args.next().context("--socket needs a path")?),
         None => agent::default_socket()?,
     };
-    let args = args.collect();
+    let args: Vec<String> = args.collect();
     match command.as_deref() {
-        // Claude Code waits for this one on every tool call, so it skips the async runtime.
-        Some("hook") => Ok(hook::run(&socket)),
+        // The agent waits for this one on every tool call, so it skips the async runtime.
+        Some("hook") => Ok(hook::run(&socket, vendor(args.first())?)),
         Some("host") => serve(host_config(args, socket)?),
-        Some("claude") => tokio::runtime::Runtime::new()?.block_on(launch::run(&socket, args)),
+        Some("claude" | "codex") => {
+            tokio::runtime::Runtime::new()?.block_on(launch::run(&socket, vendor(command.as_ref())?, args))
+        }
         Some("--help" | "-h") => {
             println!("{USAGE}");
             Ok(ExitCode::SUCCESS)
         }
         _ => bail!("expected a command\n\n{USAGE}"),
+    }
+}
+
+fn vendor(name: Option<&String>) -> Result<Vendor> {
+    match name.map(String::as_str) {
+        Some("claude") => Ok(Vendor::Claude),
+        Some("codex") => Ok(Vendor::Codex),
+        other => bail!("expected claude or codex, not {other:?}"),
     }
 }
 

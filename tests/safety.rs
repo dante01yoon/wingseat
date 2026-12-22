@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio_tungstenite::tungstenite::{Error, Message};
@@ -26,6 +26,31 @@ async fn allow_lets_exactly_one_action_through() {
     viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
     viewer.send(json!({ "type": "decide", "id": next["asks"][0]["id"], "allow": false })).await;
     assert_blocked(second, "denied").await;
+}
+
+#[tokio::test]
+async fn codex_goes_through_the_same_gate() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let command = hook_of("codex", "PreToolUse", &host.socket, "Bash").await;
+    let status = viewer.status(|s| !s["asks"].as_array().unwrap().is_empty()).await;
+    assert_eq!(status["asks"][0]["vendor"], "codex");
+    viewer.send(json!({ "type": "decide", "id": status["asks"][0]["id"], "allow": true })).await;
+    let allowed = assert_allowed(command).await;
+    assert_eq!(allowed["updatedInput"]["command"], "exec </dev/null || exit 1\nrm important.txt");
+
+    let patch = hook_of("codex", "PreToolUse", &host.socket, "apply_patch").await;
+    let id = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": false })).await;
+    assert_blocked(patch, "denied").await;
+
+    // Leaving the sandbox is a question of its own, even for a call that was just allowed.
+    let escalation = hook_of("codex", "PermissionRequest", &host.socket, "Bash").await;
+    let status = viewer.status(|s| s["asks"][0]["purpose"] == "escalate").await;
+    viewer.send(json!({ "type": "decide", "id": status["asks"][0]["id"], "allow": true })).await;
+    let output = finish(escalation).await;
+    let decision: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(decision["hookSpecificOutput"]["decision"]["behavior"], "allow");
 }
 
 #[tokio::test]
@@ -110,13 +135,14 @@ async fn malformed_viewer_messages_end_the_viewer_and_block() {
 
 #[tokio::test]
 async fn malformed_agent_messages_block() {
+    const NO_VENDOR: &str = r#"{"type":"ask","hook":{"hook_event_name":"PreToolUse","tool_name":"Read","tool_input":{},"cwd":"/"}}"#;
     let mut host = TestHost::start(PATIENT, None).await;
     let _viewer = host.pair().await;
-    for line in ["", "null", "{", r#"{"type":"ask"}"#, r#"{"type":"ask","hook":{"tool_name":"Read"}}"#] {
+    for line in ["", "null", "{", r#"{"type":"ask","vendor":"claude"}"#, NO_VENDOR] {
         assert_eq!(agent_line(&host.socket, line).await.0["type"], "deny", "{line}");
     }
     for stdin in ["", "not json", r#"{"tool_name":"Read"}"#] {
-        assert_blocked(hook_with_stdin(&host.socket, stdin).await, "unreadable hook input").await;
+        assert_blocked(hook_with_stdin("claude", &host.socket, stdin).await, "unreadable hook input").await;
     }
 }
 

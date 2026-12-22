@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, describe, percentile, reveal, screenPoint } from "./pure.js";
+import { Clock, describe, heading, percentile, reveal, screenPoint } from "./pure.js";
 
 test("hidden and reordering characters become visible", () => {
   assert.equal(reveal("rm a\u202egnp.txt"), "rm a\\u{202e}gnp.txt");
@@ -13,6 +13,11 @@ test("a plain command reads as itself, anything else shows every field", () => {
   assert.match(describe({ command: "rm x", dangerouslyDisableSandbox: true }), /dangerouslyDisableSandbox/);
   assert.match(describe({ file_path: "/a", content: "b" }), /"content": "b"/);
   assert.equal(describe(null), "null");
+});
+
+test("the heading names the agent, and says when it wants out of its sandbox", () => {
+  assert.equal(heading({ vendor: "claude", purpose: "run", tool: "Ba\u200bsh" }), "Let Claude use Ba\\u{200b}sh?");
+  assert.match(heading({ vendor: "codex", purpose: "escalate", tool: "Bash" }), /^Let Codex use Bash outside/);
 });
 
 test("pointer positions account for letterboxing and ignore the bars", () => {
