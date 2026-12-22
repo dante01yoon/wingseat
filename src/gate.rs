@@ -1,0 +1,348 @@
+//! The approval gate: every safety decision, with no I/O and no clock of its own.
+//!
+//! An ask holds the only sender for its verdict. Whatever drops an ask (viewer lost, session
+//! stopped, host crashed) closes that channel, and the agent side reads a closed channel as a
+//! denial. Failing closed is therefore the default and only [`Gate::decide`] can produce an allow.
+
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::Value;
+use tokio::sync::oneshot;
+
+/// Tools that only read or plan. Every other tool, including any we have never heard of, asks.
+const ROUTINE_TOOLS: [&str; 4] = ["Read", "Glob", "Grep", "TodoWrite"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// A human allowed this one call.
+    Allow,
+    /// Not ours to judge. Claude Code's own permission rules still apply.
+    Pass,
+    Deny(&'static str),
+}
+
+pub const NO_VIEWER: Verdict =
+    Verdict::Deny("No one is watching this session, so the action was not approved.");
+const REFUSED: Verdict = Verdict::Deny("The human denied this action.");
+const TIMED_OUT: Verdict = Verdict::Deny("Nobody answered in time, so the action was not approved.");
+const VIEWER_LOST: Verdict = Verdict::Deny("The viewer disconnected, so the action was not approved.");
+const STOPPED: Verdict = Verdict::Deny("The human stopped this session.");
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ToolCall {
+    pub tool: String,
+    pub input: Value,
+    pub cwd: String,
+}
+
+pub type AskId = u64;
+
+/// Who may act right now. One value, so "the human is typing while the agent runs" cannot exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    Agent,
+    Human,
+}
+
+enum State {
+    Unwatched,
+    /// Asks live in here because without a viewer there is nobody to answer them.
+    Watched {
+        turn: Turn,
+        asks: BTreeMap<AskId, Ask>,
+    },
+    Stopped,
+}
+
+struct Ask {
+    call: ToolCall,
+    deadline: Instant,
+    verdict: oneshot::Sender<Verdict>,
+}
+
+impl Ask {
+    fn answer(self, verdict: Verdict) {
+        // The hook may have hung up already. Then nothing is waiting to run.
+        let _ = self.verdict.send(verdict);
+    }
+}
+
+pub struct Gate {
+    state: State,
+    next_id: AskId,
+    patience: Duration,
+}
+
+/// What the viewer sees.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Status {
+    pub turn: Turn,
+    pub asks: Vec<AskStatus>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct AskStatus {
+    pub id: AskId,
+    #[serde(flatten)]
+    pub call: ToolCall,
+    pub expires_in_ms: u64,
+}
+
+impl Gate {
+    /// `patience` is how long an ask waits for a human before it is denied.
+    pub fn new(patience: Duration) -> Self {
+        Self { state: State::Unwatched, next_id: 1, patience }
+    }
+
+    /// An agent wants to run a tool. Returns the id of the ask if it has to wait.
+    pub fn ask(&mut self, call: ToolCall, verdict: oneshot::Sender<Verdict>, now: Instant) -> Option<AskId> {
+        let ask = Ask { call, deadline: now + self.patience, verdict };
+        match &mut self.state {
+            State::Unwatched => ask.answer(NO_VIEWER),
+            State::Stopped => ask.answer(STOPPED),
+            State::Watched { turn: Turn::Agent, .. } if is_routine(&ask.call) => ask.answer(Verdict::Pass),
+            State::Watched { asks, .. } => {
+                let id = self.next_id;
+                self.next_id += 1;
+                asks.insert(id, ask);
+                return Some(id);
+            }
+        }
+        None
+    }
+
+    /// The agent gave up waiting.
+    pub fn withdraw(&mut self, id: AskId) {
+        if let State::Watched { asks, .. } = &mut self.state {
+            asks.remove(&id);
+        }
+    }
+
+    /// The human answered. Stale ids are ignored, and nothing is allowed while the agent is paused.
+    pub fn decide(&mut self, id: AskId, allow: bool, now: Instant) {
+        self.expire(now);
+        let State::Watched { turn, asks } = &mut self.state else { return };
+        if allow && *turn == Turn::Human {
+            return;
+        }
+        if let Some(ask) = asks.remove(&id) {
+            ask.answer(if allow { Verdict::Allow } else { REFUSED });
+        }
+    }
+
+    /// Denies every ask nobody answered in time. While the human has the turn asks are parked, not
+    /// ignored, so their clock restarts in [`hand_back`](Self::hand_back). Returns whether any expired.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        let State::Watched { turn: Turn::Agent, asks } = &mut self.state else { return false };
+        let before = asks.len();
+        for (_, ask) in asks.extract_if(.., |_, ask| ask.deadline <= now) {
+            ask.answer(TIMED_OUT);
+        }
+        asks.len() < before
+    }
+
+    pub fn viewer_paired(&mut self) {
+        if matches!(self.state, State::Unwatched) {
+            self.state = State::Watched { turn: Turn::Agent, asks: BTreeMap::new() };
+        }
+    }
+
+    pub fn viewer_lost(&mut self) {
+        if matches!(self.state, State::Watched { .. }) {
+            self.end(State::Unwatched, VIEWER_LOST);
+        }
+    }
+
+    /// Terminal: nothing leaves [`State::Stopped`].
+    pub fn stop(&mut self) {
+        self.end(State::Stopped, STOPPED);
+    }
+
+    /// Pauses the agent: from here every tool call waits, routine ones too.
+    pub fn take_over(&mut self) {
+        if let State::Watched { turn, .. } = &mut self.state {
+            *turn = Turn::Human;
+        }
+    }
+
+    pub fn hand_back(&mut self, now: Instant) {
+        let State::Watched { turn, asks } = &mut self.state else { return };
+        if *turn == Turn::Agent {
+            return;
+        }
+        *turn = Turn::Agent;
+        for (_, ask) in asks.extract_if(.., |_, ask| is_routine(&ask.call)) {
+            ask.answer(Verdict::Pass);
+        }
+        for ask in asks.values_mut() {
+            ask.deadline = now + self.patience;
+        }
+    }
+
+    pub fn is_humans_turn(&self) -> bool {
+        matches!(self.state, State::Watched { turn: Turn::Human, .. })
+    }
+
+    /// `None` when there is no viewer to show it to.
+    pub fn status(&self, now: Instant) -> Option<Status> {
+        let State::Watched { turn, asks } = &self.state else { return None };
+        let asks = asks.iter().map(|(&id, ask)| AskStatus {
+            id,
+            call: ask.call.clone(),
+            expires_in_ms: ask.deadline.saturating_duration_since(now).as_millis() as u64,
+        });
+        Some(Status { turn: *turn, asks: asks.collect() })
+    }
+
+    fn end(&mut self, next: State, verdict: Verdict) {
+        if let State::Watched { asks, .. } = std::mem::replace(&mut self.state, next) {
+            for ask in asks.into_values() {
+                ask.answer(verdict.clone());
+            }
+        }
+    }
+}
+
+fn is_routine(call: &ToolCall) -> bool {
+    ROUTINE_TOOLS.contains(&call.tool.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::sync::oneshot::error::TryRecvError;
+
+    const PATIENCE: Duration = Duration::from_secs(120);
+
+    struct Bench {
+        gate: Gate,
+        now: Instant,
+    }
+
+    impl Bench {
+        fn watched() -> Self {
+            let mut gate = Gate::new(PATIENCE);
+            gate.viewer_paired();
+            Self { gate, now: Instant::now() }
+        }
+
+        fn ask(&mut self, tool: &str) -> (Option<AskId>, oneshot::Receiver<Verdict>) {
+            let (tx, rx) = oneshot::channel();
+            let call = ToolCall { tool: tool.into(), input: Value::Null, cwd: "/".into() };
+            (self.gate.ask(call, tx, self.now), rx)
+        }
+
+        fn risky(&mut self) -> (AskId, oneshot::Receiver<Verdict>) {
+            let (id, rx) = self.ask("Bash");
+            (id.expect("a risky call waits"), rx)
+        }
+    }
+
+    fn is_waiting(rx: &mut oneshot::Receiver<Verdict>) -> bool {
+        rx.try_recv() == Err(TryRecvError::Empty)
+    }
+
+    #[test]
+    fn allow_and_deny_reach_only_the_ask_they_name() {
+        let mut b = Bench::watched();
+        let (first, mut first_rx) = b.risky();
+        let (second, mut second_rx) = b.risky();
+        b.gate.decide(second, false, b.now);
+        assert!(is_waiting(&mut first_rx));
+        assert_eq!(second_rx.try_recv(), Ok(REFUSED));
+        b.gate.decide(first, true, b.now);
+        assert_eq!(first_rx.try_recv(), Ok(Verdict::Allow));
+    }
+
+    #[test]
+    fn unknown_tools_wait_and_reads_pass() {
+        let mut b = Bench::watched();
+        assert_eq!(b.ask("Read").1.try_recv(), Ok(Verdict::Pass));
+        assert!(b.ask("mcp__anything__at_all").0.is_some());
+        assert!(b.ask("read").0.is_some(), "names are matched exactly");
+    }
+
+    #[test]
+    fn silence_is_a_denial_and_a_late_allow_changes_nothing() {
+        let mut b = Bench::watched();
+        let (_, mut ticked) = b.risky();
+        b.now += PATIENCE;
+        b.gate.expire(b.now);
+        assert_eq!(ticked.try_recv(), Ok(TIMED_OUT));
+
+        // Even if the expiry tick has not run yet.
+        let (id, mut late) = b.risky();
+        b.gate.decide(id, true, b.now + PATIENCE);
+        assert_eq!(late.try_recv(), Ok(TIMED_OUT));
+    }
+
+    #[test]
+    fn without_a_viewer_everything_is_denied() {
+        let mut b = Bench { gate: Gate::new(PATIENCE), now: Instant::now() };
+        assert_eq!(b.ask("Bash").1.try_recv(), Ok(NO_VIEWER));
+        assert_eq!(b.ask("Read").1.try_recv(), Ok(NO_VIEWER));
+    }
+
+    #[test]
+    fn losing_the_viewer_denies_and_the_next_viewer_cannot_revive_the_ask() {
+        let mut b = Bench::watched();
+        let (id, mut rx) = b.risky();
+        b.gate.viewer_lost();
+        assert_eq!(rx.try_recv(), Ok(VIEWER_LOST));
+        b.gate.viewer_paired();
+        let (fresh, mut fresh_rx) = b.risky();
+        assert_ne!(id, fresh);
+        b.gate.decide(id, true, b.now);
+        assert!(is_waiting(&mut fresh_rx));
+    }
+
+    #[test]
+    fn dropping_the_gate_never_reads_as_allow() {
+        let mut b = Bench::watched();
+        let (_, mut rx) = b.risky();
+        drop(b);
+        assert_eq!(rx.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[test]
+    fn the_humans_turn_holds_every_call_and_blocks_allow() {
+        let mut b = Bench::watched();
+        let (risky, mut risky_rx) = b.risky();
+        b.gate.take_over();
+        let (_, mut read_rx) = b.ask("Read");
+        b.gate.decide(risky, true, b.now);
+        b.gate.expire(b.now + PATIENCE * 2);
+        assert!(is_waiting(&mut risky_rx) && is_waiting(&mut read_rx));
+
+        b.now += PATIENCE * 2;
+        b.gate.hand_back(b.now);
+        assert_eq!(read_rx.try_recv(), Ok(Verdict::Pass));
+        assert!(is_waiting(&mut risky_rx), "the clock restarts on hand back");
+        b.gate.decide(risky, true, b.now);
+        assert_eq!(risky_rx.try_recv(), Ok(Verdict::Allow));
+    }
+
+    #[test]
+    fn deny_works_during_the_humans_turn() {
+        let mut b = Bench::watched();
+        let (id, mut rx) = b.risky();
+        b.gate.take_over();
+        b.gate.decide(id, false, b.now);
+        assert_eq!(rx.try_recv(), Ok(REFUSED));
+    }
+
+    #[test]
+    fn stop_denies_and_is_final() {
+        let mut b = Bench::watched();
+        let (_, mut rx) = b.risky();
+        b.gate.stop();
+        assert_eq!(rx.try_recv(), Ok(STOPPED));
+        b.gate.viewer_lost();
+        b.gate.viewer_paired();
+        assert_eq!(b.ask("Read").1.try_recv(), Ok(STOPPED));
+        assert_eq!(b.gate.status(b.now), None);
+    }
+}

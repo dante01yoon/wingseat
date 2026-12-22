@@ -1,0 +1,161 @@
+//! ScreenCaptureKit capture of the main display.
+
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow};
+use block2::RcBlock;
+use dispatch2::DispatchQueue;
+use objc2::rc::Retained;
+use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
+use objc2_core_foundation::CGRect;
+use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+use objc2_core_media::{CMSampleBuffer, CMTime};
+use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+use objc2_foundation::{NSArray, NSError};
+use objc2_screen_capture_kit::*;
+
+use super::HostTime;
+use super::encoder::Encoder;
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// H.264 tops out near 4096x2304, so 5K and 6K displays are scaled down.
+const MAX_LONG_EDGE: f64 = 3840.0;
+
+/// The main display in global points, the space mouse events use.
+pub fn main_display_bounds() -> CGRect {
+    CGDisplayBounds(CGMainDisplayID())
+}
+
+pub struct Capture {
+    stream: Retained<SCStream>,
+    _output: Retained<FrameOutput>,
+}
+
+// SAFETY: SCStream is documented as usable from any thread; we only start and stop it.
+unsafe impl Send for Capture {}
+
+impl Capture {
+    pub fn start(encoder: Arc<Encoder>) -> Result<Self> {
+        let display = main_display()?;
+        let queue = DispatchQueue::new("wingseat.capture", None);
+        let output = FrameOutput::new(encoder);
+        let stream = unsafe {
+            let filter = SCContentFilter::initWithDisplay_excludingWindows(
+                SCContentFilter::alloc(),
+                &display,
+                &NSArray::new(),
+            );
+            let stream = SCStream::initWithFilter_configuration_delegate(
+                SCStream::alloc(),
+                &filter,
+                &configuration(&filter),
+                Some(ProtocolObject::from_ref(&*output)),
+            );
+            stream
+                .addStreamOutput_type_sampleHandlerQueue_error(
+                    ProtocolObject::from_ref(&*output),
+                    SCStreamOutputType::Screen,
+                    Some(&queue),
+                )
+                .map_err(|e| anyhow!("{}", e.localizedDescription()))?;
+            stream
+        };
+
+        let (tx, rx) = mpsc::channel();
+        let started = RcBlock::new(move |error: *mut NSError| {
+            let _ = tx.send(unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string()));
+        });
+        unsafe { stream.startCaptureWithCompletionHandler(Some(&started)) };
+        match rx.recv_timeout(REPLY_TIMEOUT).context("ScreenCaptureKit did not start")? {
+            None => Ok(Self { stream, _output: output }),
+            Some(error) => Err(anyhow!("screen capture refused: {error}")),
+        }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        unsafe { self.stream.stopCaptureWithCompletionHandler(None) }
+    }
+}
+
+fn main_display() -> Result<Retained<SCDisplay>> {
+    let (tx, rx) = mpsc::channel();
+    let reply = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
+        let main = CGMainDisplayID();
+        let display = unsafe { content.as_ref() }
+            .and_then(|c| unsafe { c.displays() }.iter().find(|d| unsafe { d.displayID() } == main));
+        let error = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
+        let _ = tx.send(SendDisplay(display.ok_or(error)));
+    });
+    unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&reply) };
+    let SendDisplay(display) = rx.recv_timeout(REPLY_TIMEOUT).context("ScreenCaptureKit did not answer")?;
+    display.map_err(|error| {
+        let error = error.unwrap_or_else(|| "main display not found".into());
+        anyhow!("cannot capture the screen: {error}. Allow it under System Settings > Privacy & Security > Screen Recording")
+    })
+}
+
+struct SendDisplay(Result<Retained<SCDisplay>, Option<String>>);
+// SAFETY: SCDisplay is an immutable description of a display.
+unsafe impl Send for SendDisplay {}
+
+unsafe fn configuration(filter: &SCContentFilter) -> Retained<SCStreamConfiguration> {
+    unsafe {
+        let points = filter.contentRect().size;
+        let scale = f64::from(filter.pointPixelScale());
+        let (width, height) = (points.width * scale, points.height * scale);
+        let shrink = (MAX_LONG_EDGE / width.max(height)).min(1.0);
+        let even = |pixels: f64| (pixels * shrink / 2.0).round() as usize * 2;
+
+        let config = SCStreamConfiguration::new();
+        config.setWidth(even(width));
+        config.setHeight(even(height));
+        config.setMinimumFrameInterval(CMTime::new(1, 60));
+        config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+        config.setShowsCursor(true);
+        // The encoder keeps the last frame for refreshes, so leave the pool some room.
+        config.setQueueDepth(5);
+        config
+    }
+}
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements and FrameOutput does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[ivars = Arc<Encoder>]
+    struct FrameOutput;
+
+    unsafe impl NSObjectProtocol for FrameOutput {}
+
+    unsafe impl SCStreamOutput for FrameOutput {
+        #[unsafe(method(stream:didOutputSampleBuffer:ofType:))]
+        fn did_output(&self, _: &SCStream, sample: &CMSampleBuffer, _: SCStreamOutputType) {
+            // Samples without an image only report that the screen is idle.
+            let Some(image) = (unsafe { sample.image_buffer() }) else { return };
+            // The timestamp is when the Mac's own display shows the frame, often a few ms from now.
+            // Never count from later than the moment we had the picture.
+            let shown_at = HostTime::from(unsafe { sample.presentation_time_stamp() });
+            let captured_at = shown_at.min(HostTime::now());
+            if let Err(error) = self.ivars().encode(&image, captured_at) {
+                eprintln!("{error:#}");
+            }
+        }
+    }
+
+    unsafe impl SCStreamDelegate for FrameOutput {
+        #[unsafe(method(stream:didStopWithError:))]
+        fn did_stop(&self, _: &SCStream, error: &NSError) {
+            eprintln!("screen capture stopped: {}", error.localizedDescription());
+        }
+    }
+);
+
+impl FrameOutput {
+    fn new(encoder: Arc<Encoder>) -> Retained<Self> {
+        let this = Self::alloc().set_ivars(encoder);
+        unsafe { msg_send![super(this), init] }
+    }
+}
