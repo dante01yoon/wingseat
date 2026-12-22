@@ -1,4 +1,4 @@
-import { screenPoint } from "./pure.js";
+import { nearestPoint, screenPoint } from "./pure.js";
 
 const BUTTONS = ["left", "middle", "right"];
 const LINE_PX = 16;
@@ -10,10 +10,12 @@ const LINE_PX = 16;
  * @param {(event: object) => void} send
  */
 export function forwardInput(video, isDriving, send) {
+  // What we pressed on the Mac. Its release must always get through, wherever it happens.
   const held = new Set();
+  const buttons = new Set();
 
-  const point = ({ clientX: x, clientY: y }) =>
-    screenPoint(video.getBoundingClientRect(), { width: video.videoWidth, height: video.videoHeight }, { x, y });
+  const locate = (where, { clientX: x, clientY: y }) =>
+    where(video.getBoundingClientRect(), { width: video.videoWidth, height: video.videoHeight }, { x, y });
 
   const onVideo = (type, handler) =>
     video.addEventListener(
@@ -21,20 +23,24 @@ export function forwardInput(video, isDriving, send) {
       (event) => {
         if (!isDriving()) return;
         event.preventDefault();
-        const at = point(event);
+        const at = locate(screenPoint, event);
         if (at) handler(event, at);
       },
       { passive: false },
     );
 
-  const button = (down) => (event, at) => {
+  const button = (event, at, down) => {
     const name = BUTTONS[event.button];
-    if (name) send({ kind: "button", at, button: name, down, clicks: Math.max(1, event.detail) });
+    if (!name) return;
+    down ? buttons.add(name) : buttons.delete(name);
+    send({ kind: "button", at, button: name, down, clicks: Math.max(1, event.detail) });
   };
   // Mouse events, not pointer events: only they count clicks, and browsers also raise them for taps.
   onVideo("mousemove", (_, at) => send({ kind: "move", at }));
-  onVideo("mousedown", button(true));
-  onVideo("mouseup", button(false));
+  onVideo("mousedown", (event, at) => button(event, at, true));
+  addEventListener("mouseup", (event) => {
+    if (buttons.has(BUTTONS[event.button])) button(event, locate(nearestPoint, event), false);
+  });
   onVideo("contextmenu", () => {});
   onVideo("wheel", ({ deltaX, deltaY, deltaMode }, at) => {
     const unit = deltaMode === WheelEvent.DOM_DELTA_LINE ? LINE_PX : 1;
@@ -49,7 +55,8 @@ export function forwardInput(video, isDriving, send) {
 
   const onKey = (down) => (event) => {
     // Keys typed on a focused button belong to that button.
-    if (!isDriving() || !event.code || event.target instanceof HTMLButtonElement) return;
+    const isOurs = down ? !(event.target instanceof HTMLButtonElement) : held.has(event.code);
+    if (!isDriving() || !event.code || !isOurs) return;
     event.preventDefault();
     key(event.code, down);
     // macOS browsers never report the release of a key let go while Command is down.

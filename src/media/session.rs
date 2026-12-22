@@ -12,7 +12,7 @@ use str0m::media::{Frequency, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
-use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::sync::mpsc::{self, Receiver};
 
 use super::capture::Capture;
 use super::encoder::Encoder;
@@ -21,6 +21,8 @@ use super::{EncodedFrame, Source};
 
 /// Constrained Baseline is the one H.264 profile every WebRTC browser must decode.
 const H264_CONSTRAINED_BASELINE: u32 = 0x42e01f;
+/// Half a second. Older pictures are not worth sending.
+const MAX_WAITING_FRAMES: usize = 30;
 
 pub struct Session {
     rtc: Rtc,
@@ -28,7 +30,7 @@ pub struct Session {
     address: SocketAddr,
     source: Source,
     encoder: Arc<Encoder>,
-    frames: UnboundedReceiver<EncodedFrame>,
+    frames: Receiver<EncodedFrame>,
     mid: Option<Mid>,
     /// Frames flow for as long as this is held.
     _producer: Option<Producer>,
@@ -57,7 +59,7 @@ impl Session {
         rtc.add_local_candidate(Candidate::host(address, "udp")?);
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
 
-        let (output, frames) = mpsc::unbounded_channel();
+        let (output, frames) = mpsc::channel(MAX_WAITING_FRAMES);
         let encoder = Arc::new(Encoder::new(output));
         let session = Self { rtc, socket, address, source, encoder, frames, mid: None, _producer: None };
         Ok((answer, session))
@@ -82,7 +84,12 @@ impl Session {
                     let receive = Receive { proto: Protocol::Udp, source, destination: self.address, contents };
                     self.rtc.handle_input(Input::Receive(Instant::now(), receive))?;
                 }
-                frame = self.frames.recv() => self.send(frame.context("the Mac stopped capturing")?)?,
+                frame = self.frames.recv() => {
+                    self.send(frame.context("the Mac stopped capturing")?)?;
+                    if self.frames.is_empty() && self.encoder.is_behind() {
+                        self.encoder.refresh()?;
+                    }
+                }
                 _ = tokio::time::sleep_until(deadline.into()) => {
                     self.rtc.handle_input(Input::Timeout(Instant::now()))?;
                 }

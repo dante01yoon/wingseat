@@ -1,7 +1,8 @@
 //! VideoToolbox hardware H.264, tuned for latency: no B-frames, no look-ahead, keyframes on demand.
 
 use std::ptr::{self, NonNull};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, ensure};
 use block2::RcBlock;
@@ -12,7 +13,7 @@ use objc2_core_media::{
 };
 use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
 use objc2_video_toolbox::*;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::{Sender, error::TrySendError};
 
 use super::{EncodedFrame, HostTime};
 
@@ -24,9 +25,8 @@ pub struct Encoder {
 }
 
 struct State {
-    // Unbounded because dropping one P-frame corrupts every later one. The reader only does
-    // non-blocking UDP sends, so it cannot fall behind. `None` once the source has ended.
-    output: Option<UnboundedSender<EncodedFrame>>,
+    /// `None` once the source has ended.
+    output: Option<Arc<Output>>,
     session: Option<CompressionSession>,
     last_image: Option<CFRetained<CVPixelBuffer>>,
     last_time: Option<HostTime>,
@@ -35,8 +35,27 @@ struct State {
 // SAFETY: CoreVideo and VideoToolbox objects may be used from any thread; the mutex serialises us.
 unsafe impl Send for State {}
 
+/// Where encoded frames go. Every frame builds on the one before, so once one is dropped the rest
+/// are useless until the next keyframe.
+struct Output {
+    frames: Sender<EncodedFrame>,
+    needs_keyframe: AtomicBool,
+}
+
+impl Output {
+    fn send(&self, frame: EncodedFrame, is_keyframe: bool) {
+        if self.needs_keyframe.load(Ordering::Relaxed) && !is_keyframe {
+            return;
+        }
+        // The receiver is gone once the viewer leaves. That is not an error.
+        let is_full = matches!(self.frames.try_send(frame), Err(TrySendError::Full(_)));
+        self.needs_keyframe.store(is_full, Ordering::Relaxed);
+    }
+}
+
 impl Encoder {
-    pub fn new(output: UnboundedSender<EncodedFrame>) -> Self {
+    pub fn new(frames: Sender<EncodedFrame>) -> Self {
+        let output = Arc::new(Output { frames, needs_keyframe: AtomicBool::new(false) });
         let state = State { output: Some(output), session: None, last_image: None, last_time: None };
         Self { state: Mutex::new(state) }
     }
@@ -53,6 +72,12 @@ impl Encoder {
             Some(image) => state.encode(&image, HostTime::now(), true),
             None => Ok(()),
         }
+    }
+
+    /// Whether frames were dropped because nobody took them. [`refresh`](Self::refresh) recovers.
+    pub fn is_behind(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.output.as_ref().is_some_and(|output| output.needs_keyframe.load(Ordering::Relaxed))
     }
 
     /// The source has ended. The receiver sees its channel close.
@@ -138,15 +163,14 @@ impl CompressionSession {
         image: &CVPixelBuffer,
         captured_at: HostTime,
         keyframe: bool,
-        output: UnboundedSender<EncodedFrame>,
+        output: Arc<Output>,
     ) -> Result<()> {
         let on_encoded = RcBlock::new(move |status, _flags, sample: *mut CMSampleBuffer| {
             let encoded = unsafe { sample.as_ref() }
                 .context("frame dropped by the encoder")
                 .and_then(|sample| unsafe { annex_b(sample) });
             match encoded {
-                // The receiver is gone once the viewer leaves. That is not an error.
-                Ok(data) => drop(output.send(EncodedFrame { data, captured_at })),
+                Ok((data, is_keyframe)) => output.send(EncodedFrame { data, captured_at }, is_keyframe),
                 Err(error) => eprintln!("encode failed ({status}): {error:#}"),
             }
         });
@@ -176,8 +200,8 @@ impl Drop for CompressionSession {
 }
 
 /// VideoToolbox emits length-prefixed NAL units and keeps SPS/PPS out of band. WebRTC wants start
-/// codes, with SPS/PPS in front of every keyframe.
-unsafe fn annex_b(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
+/// codes, with SPS/PPS in front of every keyframe. Also says whether this is one.
+unsafe fn annex_b(sample: &CMSampleBuffer) -> Result<(Vec<u8>, bool)> {
     let block = unsafe { sample.data_buffer() }.context("no data buffer")?;
     let mut avcc = vec![0u8; unsafe { block.data_length() }];
     let destination = NonNull::from(avcc.as_mut_slice()).cast();
@@ -185,7 +209,8 @@ unsafe fn annex_b(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
     ensure!(status == 0, "CMBlockBufferCopyDataBytes failed: {status}");
 
     let mut out = Vec::with_capacity(avcc.len() + 64);
-    if contains_idr(&avcc) {
+    let is_keyframe = contains_idr(&avcc);
+    if is_keyframe {
         let format = unsafe { sample.format_description() }.context("no format description")?;
         for index in 0..2 {
             let (mut set, mut len) = (ptr::null(), 0);
@@ -208,7 +233,7 @@ unsafe fn annex_b(sample: &CMSampleBuffer) -> Result<Vec<u8>> {
         out.extend_from_slice(&START_CODE);
         out.extend_from_slice(nal);
     }
-    Ok(out)
+    Ok((out, is_keyframe))
 }
 
 fn contains_idr(avcc: &[u8]) -> bool {
@@ -228,6 +253,23 @@ fn nal_units(mut avcc: &[u8]) -> impl Iterator<Item = &[u8]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn after_a_dropped_frame_only_a_keyframe_gets_through() {
+        let (frames, mut received) = tokio::sync::mpsc::channel(2);
+        let output = Output { frames, needs_keyframe: AtomicBool::new(false) };
+        let send = |n, is_keyframe| {
+            output.send(EncodedFrame { data: vec![n], captured_at: HostTime(0) }, is_keyframe)
+        };
+        (1..=3).for_each(|n| send(n, false)); // 3 does not fit
+        let mut take = || received.try_recv().ok().map(|frame| frame.data[0]);
+        assert_eq!([take(), take(), take()], [Some(1), Some(2), None]);
+        send(4, false);
+        assert_eq!(take(), None, "4 builds on 3");
+        send(5, true);
+        send(6, false);
+        assert_eq!([take(), take()], [Some(5), Some(6)]);
+    }
 
     #[test]
     fn splits_length_prefixed_nal_units_and_stops_at_truncation() {
