@@ -66,4 +66,10 @@ No test needs a permission except `latency.mjs --screen` and `input.mjs`.
 
 [Design](docs/DESIGN.md) explains the choices and [Measurements](docs/MEASUREMENTS.md) has the numbers.
 
+## Contributing
+
+Bug reports and focused fixes are welcome. **AI-generated contributions are not accepted**; [CONTRIBUTING.md](CONTRIBUTING.md) explains the rule, and is open about the maintainer's own use of AI. Report security problems [privately](SECURITY.md).
+
+[Strategy](docs/STRATEGY.md) says what this is and is not. [Scorecard](docs/SCORECARD.md) lists what we want to be best at and what is still unproven.
+
 Licensed under [Apache-2.0](LICENSE).

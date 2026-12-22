@@ -50,6 +50,7 @@ output as evidence, in a quote block, and label it.
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
+node --test web/pure.test.js
 ```
 
 ## Safety changes
