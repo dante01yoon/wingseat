@@ -99,6 +99,8 @@ impl Arguments {
                 }
                 _ if ALLOWED_WITH_VALUE.contains(&flag) => {
                     let value = value()?;
+                    // Codex would take it for the next flag.
+                    ensure!(!value.starts_with('-'), "{flag} needs a value, not {value}");
                     parsed.passed.extend([flag.to_string(), value]);
                 }
                 _ if ALLOWED_FLAGS.contains(&arg.as_str()) => parsed.passed.push(arg),
@@ -390,6 +392,8 @@ mod tests {
             &["two", "words"],
             &["one prompt", "another prompt"],
             &["-m"],
+            &["-m", "-C", "/else where"],
+            &["--model=-C"],
             &["--"],
         ] {
             assert!(parse(args).is_err(), "{args:?}");
