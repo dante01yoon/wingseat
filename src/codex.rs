@@ -181,8 +181,11 @@ pub async fn gated_config(wingseat: &Path, socket: &Path, user: Vec<String>) -> 
 /// Codex does not list a hook's failure policy, but its hash covers it. If the hash is the same for
 /// both policies, this Codex did not read ours, and a hook that fails would let the call through.
 fn ensure_policy_counts(blocking: &[&Value], lenient: &[&Value]) -> Result<()> {
-    let differ =
-        |(a, b): (&&Value, &&Value)| a["currentHash"].is_string() && a["currentHash"] != b["currentHash"];
+    let hash = |hook: &Value| {
+        let hash = hook["currentHash"].as_str()?.strip_prefix("sha256:")?;
+        (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| hash.to_owned())
+    };
+    let differ = |(a, b): (&&Value, &&Value)| hash(a).zip(hash(b)).is_some_and(|(a, b)| a != b);
     ensure!(
         blocking.len() == lenient.len() && blocking.iter().zip(lenient).all(differ),
         "this Codex ignores onFailure, so a hook that fails would let the action run"
@@ -319,7 +322,7 @@ mod tests {
 
     #[test]
     fn a_codex_that_ignores_the_failure_policy_is_refused() {
-        let hook = |hash: &str| json!({ "currentHash": hash });
+        let hook = |digit: &str| json!({ "currentHash": format!("sha256:{}", digit.repeat(64)) });
         let check = |blocking: [&str; 2], lenient: [&str; 2]| {
             let [blocking, lenient] = [blocking, lenient].map(|hashes| hashes.map(hook));
             ensure_policy_counts(&blocking.each_ref(), &lenient.each_ref()).is_ok()
@@ -327,7 +330,18 @@ mod tests {
         assert!(check(["a", "b"], ["c", "d"]));
         assert!(!check(["a", "b"], ["a", "d"]));
         assert!(!check(["a", "b"], ["c", "b"]));
-        assert!(ensure_policy_counts(&[&json!({})], &[&json!({ "currentHash": "a" })]).is_err());
+    }
+
+    #[test]
+    fn a_missing_comparison_hash_is_not_evidence_of_failure_blocking() {
+        let whole = json!({ "currentHash": format!("sha256:{}", "a".repeat(64)) });
+        for hash in [json!(null), json!(1), json!(""), json!("b".repeat(64)), json!("sha256:b")] {
+            let broken = json!({ "currentHash": hash });
+            assert!(ensure_policy_counts(&[&whole], &[&broken]).is_err(), "{hash}");
+            assert!(ensure_policy_counts(&[&broken], &[&whole]).is_err(), "{hash}");
+        }
+        assert!(ensure_policy_counts(&[&whole], &[&json!({})]).is_err());
+        assert!(ensure_policy_counts(&[&whole], &[]).is_err());
     }
 
     #[test]
