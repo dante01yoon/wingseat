@@ -223,11 +223,43 @@ async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
     // Forgetting this very device ends the connection and the way back.
     again.send(json!({ "type": "forget", "device": welcome["device"] })).await;
     while let Some(message) = again.next().await {
-        assert_ne!(message["type"], "devices");
+        assert_ne!(message["type"], "session");
     }
     let mut refused = link.connect_properly().await;
     assert_eq!(refused.hello(back).await.unwrap()["type"], "refused");
     assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
+}
+
+#[tokio::test]
+async fn every_question_and_its_outcome_are_logged_with_the_device_that_decided() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
+    let mut viewer = host.pair().await;
+    let first = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(first).await;
+    let mut second = hook(&host.socket, "Bash").await;
+    viewer.waiting_ask().await;
+    second.kill().await.unwrap();
+    viewer.status(|status| status["asks"] == json!([])).await;
+
+    let file = host.socket.with_file_name("actions.jsonl");
+    let lines: Vec<Value> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let outcomes: Vec<_> = lines.iter().map(|line| line["outcome"].as_str().unwrap()).collect();
+    assert_eq!(outcomes, ["denied", "asked", "allowed", "asked", "withdrawn"]);
+    assert_eq!(lines[2]["device"]["id"], 1);
+    assert!(lines[0]["device"].is_null(), "nobody decided that");
+    assert_eq!(lines[2]["summary"], "rm important.txt");
+
+    viewer.send(json!({ "type": "session" })).await;
+    let mut shown = viewer.until("session").await["actions"].as_array().unwrap().clone();
+    shown.reverse();
+    assert_eq!(shown, lines);
 }
 
 #[tokio::test]
@@ -243,12 +275,12 @@ async fn one_device_cannot_push_another_out_but_can_have_it_forgotten() {
     let mut first = link.connect_properly().await;
     assert_eq!(first.hello(back.clone()).await.unwrap(), json!({ "type": "refused", "busy": true }));
 
-    second.send(json!({ "type": "devices" })).await;
-    let listed = second.until("devices").await;
+    second.send(json!({ "type": "session" })).await;
+    let listed = second.until("session").await;
     assert_eq!(listed["devices"].as_array().unwrap().len(), 2);
     assert!(!listed.to_string().contains(phone["secret"].as_str().unwrap()));
     second.send(json!({ "type": "forget", "device": phone["device"] })).await;
-    assert_eq!(second.until("devices").await["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(second.until("session").await["devices"].as_array().unwrap().len(), 1);
     let mut first = link.connect_properly().await;
     assert_eq!(first.hello(back).await.unwrap(), json!({ "type": "refused", "busy": false }));
 }

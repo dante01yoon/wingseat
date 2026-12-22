@@ -12,6 +12,7 @@ pub mod host;
 pub mod input;
 mod keys;
 pub mod launch;
+pub mod log;
 pub mod media;
 mod process;
 mod viewer;

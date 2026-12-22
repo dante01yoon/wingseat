@@ -29,6 +29,7 @@ use crate::auth::{DeviceId, DeviceStatus, Keep};
 use crate::gate::{AskId, Status};
 use crate::host::Host;
 use crate::input::InputEvent;
+use crate::log::Entry;
 use crate::media::{HostTime, Session};
 
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(5);
@@ -66,8 +67,8 @@ enum FromViewer {
         event: InputEvent,
     },
     HandBack,
-    /// Asks for `Devices`.
-    Devices,
+    /// Asks for `Session`.
+    Session,
     Forget {
         device: DeviceId,
     },
@@ -91,8 +92,10 @@ enum ToViewer {
     },
     /// This device has connected again elsewhere.
     Replaced,
-    Devices {
+    Session {
         devices: Vec<DeviceStatus>,
+        /// Newest first.
+        actions: Vec<Entry>,
     },
     Status {
         #[serde(flatten)]
@@ -360,15 +363,13 @@ async fn converse(
                         host.gate(|gate| gate.hand_back(Instant::now()));
                     }
                     FromViewer::Input { event } => inject(host, event),
-                    FromViewer::Devices => {
-                        send(socket, &ToViewer::Devices { devices: host.devices.list() }).await?;
-                    }
+                    FromViewer::Session => send(socket, &session(host)).await?,
                     FromViewer::Forget { device: forgotten } => {
                         host.devices.forget(forgotten);
                         if forgotten == device {
                             return send(socket, &ToViewer::Refused { busy: false }).await;
                         }
-                        send(socket, &ToViewer::Devices { devices: host.devices.list() }).await?;
+                        send(socket, &session(host)).await?;
                     }
                     FromViewer::Stop => host.stop(),
                 }
@@ -388,6 +389,10 @@ async fn converse(
             }
         }
     }
+}
+
+fn session(host: &Host) -> ToViewer {
+    ToViewer::Session { devices: host.devices.list(), actions: host.log.recent() }
 }
 
 /// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else

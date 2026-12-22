@@ -1,4 +1,4 @@
-import { Card } from "./cards.js";
+import { Card, show } from "./cards.js";
 import { Connection } from "./connection.js";
 import { forwardInput } from "./input.js";
 import { percentile } from "./pure.js";
@@ -50,7 +50,7 @@ const handlers = {
   answer: ({ sdp }) => video.accept(sdp),
   pong: (message) => video.syncClock(message),
   video_failed: ({ reason }) => showPictureLost(reason),
-  devices: ({ devices }) => showDevices(devices),
+  session: showSession,
   stopping: () => (state.textContent = "Stopping the agent…"),
   stopped({ clean }) {
     connection.close();
@@ -99,6 +99,7 @@ function render(next) {
   turn.textContent = isHuman ? "Hand back to agent" : status.can_control ? "Take control" : "Pause agent";
   turn.hidden = stop.hidden = session.hidden = false;
   renderAsks(isHuman);
+  if (details.open) connection.send("session");
 }
 
 /** Cards are kept across updates so that focus, scroll position and a first tap survive. */
@@ -120,7 +121,21 @@ function renderAsks(isHuman) {
 }
 setInterval(() => cards.forEach((card) => card.tick()), 1000);
 
-function showDevices(devices) {
+const OUTCOMES = { asked: "Asked", allowed: "Allowed", denied: "Denied", withdrawn: "Withdrawn" };
+
+function showSession({ devices, actions }) {
+  $("actions").replaceChildren(
+    ...actions.map(({ at, outcome, tool, summary, reason, device }) => {
+      const item = document.createElement("li");
+      const what = document.createElement("code");
+      show(what, `${tool}: ${summary}`);
+      const by = device ? ` by ${device.name} ${device.id}` : "";
+      item.append(`${new Date(at).toLocaleTimeString()} ${OUTCOMES[outcome]}${by} `, what);
+      if (reason && !device) item.append(` ${reason}`);
+      item.className = outcome;
+      return item;
+    }),
+  );
   $("devices").replaceChildren(
     ...devices.map(({ id, name }) => {
       const item = document.createElement("li");
@@ -138,7 +153,7 @@ turn.onclick = () => {
 };
 stop.onclick = () => connection.send("stop");
 session.onclick = () => {
-  connection.send("devices");
+  connection.send("session");
   details.showModal();
 };
 

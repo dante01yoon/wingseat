@@ -11,9 +11,10 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use crate::auth::{Authority, DeviceId, Devices, Pairing};
+use crate::auth::{Authority, DeviceId, DeviceStatus, Devices, Pairing};
 use crate::gate::Gate;
 use crate::input::InputSink;
+use crate::log::Log;
 use crate::media::Source;
 use crate::{agent, viewer};
 
@@ -25,6 +26,7 @@ const FAREWELL: Duration = Duration::from_millis(500);
 
 pub struct Config {
     pub listen: SocketAddr,
+    /// The action log is kept next to it.
     pub socket: PathBuf,
     /// How long an approval waits before it is denied.
     pub patience: Duration,
@@ -43,6 +45,7 @@ pub struct Host {
     seat: watch::Sender<Seat>,
     pub(crate) pairing: Pairing,
     pub(crate) devices: Devices,
+    pub(crate) log: Log,
     pub(crate) authority: Authority,
     pub(crate) source: Source,
 }
@@ -101,6 +104,7 @@ impl Host {
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
             devices: Devices::default(),
+            log: Log::open(&config.socket.with_file_name("actions.jsonl"))?,
             authority: Authority::private(http.local_addr()?)?,
             source: config.source,
         });
@@ -152,6 +156,11 @@ impl Host {
                 Some(_) => drop(seat.wait_for(|seat| seat.taken_by.is_none()).await),
             }
         }
+    }
+
+    pub(crate) fn watching(&self) -> Option<DeviceStatus> {
+        let device = self.seat.borrow().taken_by?;
+        self.devices.list().into_iter().find(|known| known.id == device)
     }
 
     pub(crate) fn stand_up(&self) {

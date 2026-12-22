@@ -59,7 +59,14 @@ dialog h2 { font-size: 16px; }
 dialog p { margin: 4px 0 8px; color: var(--muted); font-size: 13px; }
 dialog ul { padding: 0; list-style: none; }
 dialog li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 0; }
-dialog form { margin-top: 12px; text-align: right; }
+dialog { max-height: 86dvh; overflow-y: auto; }
+#devices { margin-bottom: 16px; }
+#actions { padding: 0; list-style: none; font-size: 13px; overflow-wrap: anywhere; }
+#actions li { display: block; padding: 6px 0; border-top: 1px solid var(--line); }
+#actions code { direction: ltr; unicode-bidi: bidi-override; }
+#actions .allowed { color: #7fd6ae; }
+#actions .denied { color: #ff9a96; }
+dialog form { position: sticky; bottom: 0; margin-top: 12px; text-align: right; }
 
 #asks { overflow-y: auto; width: min(400px, 40vw); padding: 12px; border-left: 1px solid var(--line); }
 #asks:empty { display: none; }

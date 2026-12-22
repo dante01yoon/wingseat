@@ -21,6 +21,7 @@ use tokio::time::timeout;
 
 use crate::gate::{Purpose, ToolCall, Vendor, Verdict};
 use crate::host::Host;
+use crate::log::{Action, Outcome};
 
 const MAX_REQUEST: u64 = 1024 * 1024;
 /// Codex raises this when a call needs more than its sandbox allows.
@@ -150,24 +151,49 @@ async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
         _ => Purpose::Run,
     };
     let call = ToolCall { vendor, purpose, tool: hook.tool_name, input: hook.tool_input, cwd: hook.cwd };
+    let action = Action::of(&call);
     let (tx, rx) = oneshot::channel();
     let id = host.gate(|gate| gate.ask(call, tx, Instant::now()));
-    let _withdraw = id.map(|id| Withdraw { host, id });
-    match (rx.await, id) {
+    let mut waiting = id.map(|id| Waiting { host, id, action: &action, is_answered: false });
+    if waiting.is_some() && host.log.write(Outcome::Asked, &action, None, None).is_err() {
+        return NOT_LOGGED;
+    }
+    let verdict = match (rx.await, id) {
         (Ok(Verdict::Allow), Some(id)) => host.gate(|gate| gate.deliver(id)),
         (Ok(Verdict::Allow), None) | (Err(_), _) => Verdict::Deny("Wingseat dropped the request."),
         (Ok(verdict), _) => verdict,
+    };
+    if let Some(waiting) = &mut waiting {
+        waiting.is_answered = true;
+    }
+    let (outcome, reason) = match verdict {
+        Verdict::Pass => return verdict,
+        Verdict::Allow => (Outcome::Allowed, None),
+        Verdict::Deny(reason) => (Outcome::Denied, Some(reason)),
+    };
+    let device = host.watching().filter(|_| verdict.is_the_humans());
+    match host.log.write(outcome, &action, reason, device) {
+        Ok(()) => verdict,
+        Err(_) => NOT_LOGGED,
     }
 }
 
+/// Nothing runs without a trace.
+const NOT_LOGGED: Verdict = Verdict::Deny("Wingseat could not write its action log.");
+
 /// Takes the ask off the viewer's screen when the hook stops waiting, for whatever reason.
-struct Withdraw<'a> {
+struct Waiting<'a> {
     host: &'a Host,
     id: u64,
+    action: &'a Action,
+    is_answered: bool,
 }
 
-impl Drop for Withdraw<'_> {
+impl Drop for Waiting<'_> {
     fn drop(&mut self) {
+        if !self.is_answered {
+            let _ = self.host.log.write(Outcome::Withdrawn, self.action, None, None);
+        }
         self.host.gate(|gate| gate.withdraw(self.id));
     }
 }

@@ -55,6 +55,13 @@ pub enum Verdict {
     Deny(&'static str),
 }
 
+impl Verdict {
+    /// Whether somebody pressed a button for this, rather than a clock or a lost connection.
+    pub fn is_the_humans(&self) -> bool {
+        matches!(self, Self::Allow) || *self == REFUSED
+    }
+}
+
 pub const NO_VIEWER: Verdict =
     Verdict::Deny("No one is watching this session, so the action was not approved.");
 const REFUSED: Verdict = Verdict::Deny("The human denied this action.");
