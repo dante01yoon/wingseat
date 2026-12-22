@@ -3,6 +3,10 @@
 //! Codex lets a call through when its hook crashes, cannot start, times out, or blocks without a
 //! reason, and skips hooks nobody has trusted. So the hook runs inside a shell that turns every
 //! failure into a block, and before each start we ask Codex itself whether it will run the hook.
+//!
+//! Hooks for one call run side by side, and any of them may replace the call's input. The last one
+//! to finish wins, so another hook could change a command after a human approved it. We switch the
+//! other hooks for these events off for this run.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -84,23 +88,43 @@ pub async fn gated_config(wingseat: &Path, socket: &Path) -> Result<Vec<String>>
             r#"hooks.{event}=[{{hooks=[{{type="command",command={command},timeout={seconds}}}]}}]"#
         ));
     }
-    let trust = our_hooks(&hooks(&config).await?, &command)?
+    let listed = hooks(&config).await?;
+    let ours = our_hooks(&listed, &command)?;
+    let states = listed
         .iter()
+        .filter(|hook| can_change_a_call(hook))
         .map(|hook| {
             let [key, hash] = ["key", "currentHash"].map(|field| hook[field].as_str().map(toml_string));
-            let (key, hash) = key.zip(hash).context("Codex described our hook without a key or hash")?;
-            Ok(format!("{key}={{trusted_hash={hash},enabled=true}}"))
+            let (key, hash) = key.zip(hash).context("Codex described a hook without a key or hash")?;
+            Ok(match ours.contains(&hook) {
+                true => format!("{key}={{trusted_hash={hash},enabled=true}}"),
+                false => format!("{key}={{enabled=false}}"),
+            })
         })
         .collect::<Result<Vec<_>>>()?;
-    config.push(format!("hooks.state={{{}}}", trust.join(",")));
-
-    for hook in our_hooks(&hooks(&config).await?, &command)? {
-        ensure!(
-            hook["enabled"] == true && hook["trustStatus"] == "trusted",
-            "Codex would skip the approval hook: {hook}"
-        );
-    }
+    config.push(format!("hooks.state={{{}}}", states.join(",")));
+    ensure_only_ours_run(&hooks(&config).await?, &command)?;
     Ok(config)
+}
+
+fn ensure_only_ours_run(listed: &[Value], command: &str) -> Result<()> {
+    let ours = our_hooks(listed, command)?;
+    for hook in listed.iter().filter(|hook| can_change_a_call(hook)) {
+        let runs = hook["enabled"] != false && hook["trustStatus"] != "untrusted";
+        if ours.contains(&hook) {
+            ensure!(
+                hook["enabled"] == true && hook["trustStatus"] == "trusted",
+                "Codex would skip the approval hook: {hook}"
+            );
+        } else {
+            ensure!(!runs, "another hook could change a call after you approve it: {hook}");
+        }
+    }
+    Ok(())
+}
+
+fn can_change_a_call(hook: &Value) -> bool {
+    EVENTS.iter().any(|(_, event)| hook["eventName"] == *event)
 }
 
 /// Our hook for each event, exactly as we wrote it.
@@ -243,6 +267,24 @@ mod tests {
             let mut changed = both.clone();
             changed[0][field] = value;
             assert!(our_hooks(&changed, "x").is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn we_start_only_if_no_other_hook_can_change_a_call() {
+        let hook = |event: &str, command: &str, enabled: bool, trust: &str| {
+            json!({ "eventName": event, "source": "sessionFlags", "command": command, "matcher": null,
+                "enabled": enabled, "trustStatus": trust })
+        };
+        let ours =
+            [hook("preToolUse", "x", true, "trusted"), hook("permissionRequest", "x", true, "trusted")];
+        let with = |other: Value| ensure_only_ours_run(&[&ours[..], &[other]].concat(), "x").is_ok();
+        assert!(with(hook("preToolUse", "y", false, "trusted")));
+        assert!(with(hook("postToolUse", "y", true, "trusted")), "it sees the call too late to change it");
+        assert!(!with(hook("preToolUse", "y", true, "trusted")));
+        assert!(!with(hook("permissionRequest", "y", true, "managed")));
+        for broken in [hook("preToolUse", "x", false, "trusted"), hook("preToolUse", "x", true, "modified")] {
+            assert!(ensure_only_ours_run(&[broken, ours[1].clone()], "x").is_err());
         }
     }
 
