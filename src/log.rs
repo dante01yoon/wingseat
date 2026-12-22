@@ -146,10 +146,9 @@ fn summary(call: &ToolCall) -> String {
 /// The program's name, and the start of what `printf %s COMMAND | shasum -a 256` prints. The hash
 /// finds the command again in the agent's own history.
 fn fingerprint(command: &str) -> String {
-    let first = command.split_whitespace().next().unwrap_or_default();
-    let name = first.rsplit('/').next().unwrap_or_default();
+    let name = command.split_whitespace().next().unwrap_or_default();
     let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
-    // `TOKEN=x deploy` and the like do not start with a name.
+    // Not the end of a path either: `TOKEN=a/b deploy` looks like one.
     let name = if (1..=20).contains(&name.len()) && name.chars().all(is_plain) { name } else { "a command" };
     let hash = Sha256::digest(command);
     format!("{name}, sha256 {}", hash[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
@@ -169,7 +168,9 @@ mod tests {
     fn of_a_command_only_the_program_and_a_hash_are_logged() {
         assert_eq!(fingerprint("ls"), "ls, sha256 c7b68ac37f364473");
         for (command, name) in [
-            ("/bin/rm -rf ./build", "rm"),
+            ("rm -rf ./build", "rm"),
+            ("/bin/rm -rf ./build", "a command"),
+            ("TOKEN=fixture/syntheticword echo fixture", "a command"),
             ("TOKEN='synthetic second-word' echo fixture", "a command"),
             ("\"$SECRET\" x", "a command"),
             ("a1b2c3d4e5f6a7b8c9d0e1f2 x", "a command"),
