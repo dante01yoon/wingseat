@@ -1,12 +1,16 @@
 //! How to start Codex with the gate in place.
 //!
-//! Codex lets a call through when its hook crashes, cannot start, times out, or blocks without a
-//! reason, and skips hooks nobody has trusted. So the hook runs inside a shell that turns every
-//! failure into a block, and before each start we ask Codex itself whether it will run the hook.
+//! Codex lets a call through when its hook crashes, cannot start or times out, unless the hook says
+//! `onFailure = "block"`. It also skips hooks nobody has trusted. So before each start we ask Codex
+//! itself whether it will run our hooks, and run them that way.
 //!
 //! Hooks for one call run side by side, and any of them may replace the call's input. The last one
 //! to finish wins, so another hook could change a command after a human approved it. We switch the
 //! other hooks for these events off for this run.
+//!
+//! The answer is worth something only if Codex then starts the way we asked about. Arguments that
+//! could change its directory, its configuration or its hooks are therefore refused, by letting
+//! through only those we know.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -19,48 +23,108 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 use crate::hook;
-use crate::launch::{parse_version, reported_version, uses_flag};
+use crate::launch::{parse_version, reported_version};
 
 /// The version whose hook behaviour we tested. Older ones may show hooks less.
 pub const MIN_VERSION: [u32; 3] = [0, 177, 4];
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(20);
 /// Codex's names for the two events, in its config and in its answers.
 const EVENTS: [(&str, &str); 2] = [("PreToolUse", "preToolUse"), ("PermissionRequest", "permissionRequest")];
-/// Runs its arguments. Whatever goes wrong with them, down to a missing file, becomes a block.
-const OR_BLOCK: &str = r#""$0" "$@" || { echo "The action was not approved." >&2; exit 2; }"#;
-/// Hosted tools run at OpenAI and never reach a hook.
-const NO_HOSTED_TOOLS: [&str; 2] = [r#"web_search="disabled""#, "features.image_generation=false"];
+/// What Codex would do without asking our hooks. Hosted tools run at OpenAI, and the background agent
+/// that tidies up memories skips the hooks of a session.
+const NO_UNGATED_WORK: [&str; 3] =
+    [r#"web_search="disabled""#, "features.image_generation=false", "features.memories=false"];
 
-/// Flags that would replace our hooks, run hooks nobody reviewed, or move the session out of reach.
-const REFUSED_FLAGS: [&str; 7] =
-    ["--remote", "--cloud", "--env", "--search", "--enable", "--disable", "--dangerously-bypass-hook-trust"];
-/// Commands that work on sessions we did not start, or that we have not tested.
-const REFUSED_COMMANDS: [&str; 11] = [
-    "agents",
-    "app",
-    "app-server",
-    "cloud",
-    "debug",
-    "exec-server",
-    "mcp-server",
-    "queue",
-    "remote-control",
-    "review",
-    "sandbox",
+const ALLOWED_FLAGS: [&str; 5] = [
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--ephemeral",
+    "--json",
+    "--no-alt-screen",
+    "--skip-git-repo-check",
 ];
-/// `-c` keys that would undo ours.
-const REFUSED_CONFIG: [&str; 3] = ["hooks", "features", "web_search"];
+const ALLOWED_WITH_VALUE: [&str; 13] = [
+    "-a",
+    "--ask-for-approval",
+    "--add-dir",
+    "--color",
+    "-i",
+    "--image",
+    "-m",
+    "--model",
+    "-o",
+    "--output-last-message",
+    "--output-schema",
+    "-s",
+    "--sandbox",
+];
+
+/// The user's arguments, once we know that they leave the gate alone.
+#[derive(Debug, Default, PartialEq)]
+struct Arguments {
+    /// Values of `-c`, which Codex must see during the check as well.
+    config: Vec<String>,
+    /// `exec` and flags, in the order given.
+    passed: Vec<String>,
+    prompt: Option<String>,
+}
 
 pub async fn command(wingseat: &Path, socket: &Path, args: Vec<String>) -> Result<Command> {
-    if let Some(refused) = refused(&args) {
-        bail!("{refused} would bypass the approval gate");
-    }
+    let Arguments { config, passed, prompt } = Arguments::parse(args)?;
     check_version().await?;
-    let config = gated_config(wingseat, socket).await?;
+    let config = gated_config(wingseat, socket, config).await?;
     let mut codex = Command::new("codex");
     // A shared background server would run the agent outside our reach, without our config.
-    codex.arg("--no-daemon").args(flags(&config)).args(args);
+    codex.arg("--no-daemon").args(flags(&config)).args(passed);
+    // Behind `--`, no prompt can be taken for a flag or a command.
+    codex.args(prompt.iter().flat_map(|prompt| ["--", prompt]));
     Ok(codex)
+}
+
+impl Arguments {
+    fn parse(args: Vec<String>) -> Result<Self> {
+        let mut parsed = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let (flag, attached) = match arg.split_once('=') {
+                Some((flag, value)) if flag.starts_with("--") => (flag, Some(value.to_string())),
+                _ => (arg.as_str(), None),
+            };
+            let mut value =
+                || attached.clone().or_else(|| args.next()).context(format!("{flag} needs a value"));
+            match flag {
+                "-c" | "--config" => {
+                    let entry = value()?;
+                    ensure!(is_harmless(&entry), "Wingseat does not pass -c {entry} on to Codex");
+                    parsed.config.push(entry);
+                }
+                _ if ALLOWED_WITH_VALUE.contains(&flag) => {
+                    let value = value()?;
+                    parsed.passed.extend([flag.to_string(), value]);
+                }
+                _ if ALLOWED_FLAGS.contains(&arg.as_str()) => parsed.passed.push(arg),
+                "exec" if !parsed.passed.contains(&arg) && parsed.prompt.is_none() => parsed.passed.push(arg),
+                "--" => parsed.set_prompt(args.next().context("-- needs a prompt")?)?,
+                // `resume`, `review`, `login` and so on. Some start elsewhere, and we tested none.
+                _ if arg.starts_with('-') || !arg.contains(char::is_whitespace) => bail!(
+                    "Wingseat does not pass {arg:?} on to Codex, because it has not been checked against \
+                     the approval gate. If it is your prompt, put -- in front of it"
+                ),
+                _ => parsed.set_prompt(arg)?,
+            }
+        }
+        Ok(parsed)
+    }
+
+    fn set_prompt(&mut self, prompt: String) -> Result<()> {
+        ensure!(self.prompt.replace(prompt).is_none(), "Codex takes one prompt. Put quotes around it");
+        Ok(())
+    }
+}
+
+/// Neither of these keys has a say in hooks, folders or profiles.
+fn is_harmless(entry: &str) -> bool {
+    let key = entry.split('=').next().unwrap_or_default();
+    key == "model_reasoning_effort" || key.starts_with("mcp_servers.")
 }
 
 /// The installed version, if it is new enough.
@@ -74,22 +138,27 @@ pub async fn check_version() -> Result<String> {
     Ok(version)
 }
 
-/// Config under which Codex has confirmed that it will run our hooks.
+/// Config under which Codex has confirmed that it will run our hooks. Starts with the user's own.
 ///
 /// Codex runs a hook only if its hash is trusted. We state the hash of our own two hooks for this
 /// one run, so yours keep whatever trust they have, and then ask again to see that it took.
-pub async fn gated_config(wingseat: &Path, socket: &Path) -> Result<Vec<String>> {
+pub async fn gated_config(wingseat: &Path, socket: &Path, user: Vec<String>) -> Result<Vec<String>> {
     let command = hook_command(wingseat, socket)?;
-    let mut config: Vec<String> = NO_HOSTED_TOOLS.map(String::from).into();
-    config.push("features.hooks=true".into());
-    for (event, _) in EVENTS {
+    let with_policy = |policy: &str| {
         let (command, seconds) = (toml_string(&command), hook::TIMEOUT_SECS);
-        config.push(format!(
-            r#"hooks.{event}=[{{hooks=[{{type="command",command={command},timeout={seconds}}}]}}]"#
-        ));
-    }
-    let listed = hooks(&config).await?;
+        let hooks = EVENTS.map(|(event, _)| {
+            format!(
+                r#"hooks.{event}=[{{hooks=[{{type="command",command={command},timeout={seconds},onFailure="{policy}"}}]}}]"#
+            )
+        });
+        let fixed = NO_UNGATED_WORK.into_iter().chain(["features.hooks=true"]).map(String::from);
+        user.iter().cloned().chain(fixed).chain(hooks).collect::<Vec<_>>()
+    };
+    let mut config = with_policy("block");
+    let lenient = with_policy("continue");
+    let (listed, lenient) = tokio::try_join!(hooks(&config), hooks(&lenient))?;
     let ours = our_hooks(&listed, &command)?;
+    ensure_policy_counts(&ours, &our_hooks(&lenient, &command)?)?;
     let states = listed
         .iter()
         .filter(|hook| can_change_a_call(hook))
@@ -105,6 +174,18 @@ pub async fn gated_config(wingseat: &Path, socket: &Path) -> Result<Vec<String>>
     config.push(format!("hooks.state={{{}}}", states.join(",")));
     ensure_only_ours_run(&hooks(&config).await?, &command)?;
     Ok(config)
+}
+
+/// Codex does not list a hook's failure policy, but its hash covers it. If the hash is the same for
+/// both policies, this Codex did not read ours, and a hook that fails would let the call through.
+fn ensure_policy_counts(blocking: &[&Value], lenient: &[&Value]) -> Result<()> {
+    let differ =
+        |(a, b): (&&Value, &&Value)| a["currentHash"].is_string() && a["currentHash"] != b["currentHash"];
+    ensure!(
+        blocking.len() == lenient.len() && blocking.iter().zip(lenient).all(differ),
+        "this Codex ignores onFailure, so a hook that fails would let the action run"
+    );
+    Ok(())
 }
 
 fn ensure_only_ours_run(listed: &[Value], command: &str) -> Result<()> {
@@ -150,12 +231,24 @@ fn our_hooks<'a>(listed: &'a [Value], command: &str) -> Result<Vec<&'a Value>> {
         .collect()
 }
 
-/// Asks Codex which hooks it has loaded, given this config.
+/// Every folder above this one, as if the user trusted it. Codex asks for that after we have looked,
+/// and then loads the project's hooks too.
+fn trusting(directory: &Path) -> Result<String> {
+    let folders = directory.ancestors().map(|folder| {
+        let folder = folder.to_str().context("the current directory is not UTF-8")?;
+        Ok(format!(r#"{}={{trust_level="trusted"}}"#, toml_string(folder)))
+    });
+    Ok(format!("projects={{{}}}", folders.collect::<Result<Vec<_>>>()?.join(",")))
+}
+
+/// Asks Codex which hooks it would load here, given this config.
 async fn hooks(config: &[String]) -> Result<Vec<Value>> {
     let ask = async {
+        let directory = std::env::current_dir()?;
         let mut server = Command::new("codex")
             .arg("app-server")
             .args(flags(config))
+            .args(["-c", &trusting(&directory)?])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -166,7 +259,7 @@ async fn hooks(config: &[String]) -> Result<Vec<Value>> {
             json!({ "id": 1, "method": "initialize",
                 "params": { "clientInfo": { "name": "wingseat", "version": env!("CARGO_PKG_VERSION") } } }),
             json!({ "method": "initialized" }),
-            json!({ "id": 2, "method": "hooks/list", "params": { "cwds": [std::env::current_dir()?] } }),
+            json!({ "id": 2, "method": "hooks/list", "params": { "cwds": [directory] } }),
         ];
         for request in requests {
             stdin.write_all(format!("{request}\n").as_bytes()).await?;
@@ -190,7 +283,7 @@ async fn hooks(config: &[String]) -> Result<Vec<Value>> {
 fn hook_command(wingseat: &Path, socket: &Path) -> Result<String> {
     let [wingseat, socket] =
         [wingseat, socket].map(|path| path.to_str().map(shell_quoted).context("a path is not UTF-8"));
-    Ok(format!("/bin/sh -c {} {} hook --socket {} codex", shell_quoted(OR_BLOCK), wingseat?, socket?))
+    Ok(format!("{} hook --socket {} codex", wingseat?, socket?))
 }
 
 fn shell_quoted(text: &str) -> String {
@@ -206,50 +299,33 @@ fn flags(config: &[String]) -> impl Iterator<Item = &str> {
     config.iter().flat_map(|entry| ["-c", entry])
 }
 
-fn refused(args: &[String]) -> Option<String> {
-    let flag = REFUSED_FLAGS.into_iter().find(|flag| uses_flag(args, flag));
-    let command = REFUSED_COMMANDS.into_iter().find(|command| args.iter().any(|arg| arg == command));
-    let config = args.iter().enumerate().find_map(|(index, arg)| {
-        let value = match arg.strip_prefix("--config").or_else(|| arg.strip_prefix("-c"))? {
-            "" => args.get(index + 1)?,
-            attached => attached,
-        };
-        REFUSED_CONFIG.iter().any(|key| value.contains(key)).then(|| format!("-c {value}"))
-    });
-    flag.or(command).map(String::from).or(config)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Runs the hook command as Codex would, with a stand-in for the Wingseat binary.
-    fn run_hook(script: Option<&str>) -> std::process::Output {
-        use std::os::unix::fs::PermissionsExt;
-        let directory =
-            std::env::temp_dir().join(format!("wingseat it's a test {}", getrandom::u64().unwrap()));
-        std::fs::create_dir(&directory).unwrap();
-        let binary = directory.join("wingseat");
-        if let Some(script) = script {
-            std::fs::write(&binary, format!("#!/bin/sh\n{script}\n")).unwrap();
-            std::fs::set_permissions(&binary, PermissionsExt::from_mode(0o700)).unwrap();
-        }
-        let command = hook_command(&binary, Path::new("/tmp/a b.sock")).unwrap();
-        let output = std::process::Command::new("/bin/sh").args(["-c", &command]).output().unwrap();
-        std::fs::remove_dir_all(directory).unwrap();
-        output
+    fn parse(args: &[&str]) -> Result<Arguments> {
+        Arguments::parse(args.iter().map(|arg| arg.to_string()).collect())
     }
 
     #[test]
-    fn every_way_the_hook_can_fail_is_a_block_with_a_reason() {
-        for script in [None, Some("exit 1"), Some("exit 2"), Some("kill -ABRT $$"), Some("kill -KILL $$")] {
-            let output = run_hook(script);
-            assert_eq!(output.status.code(), Some(2), "{script:?}");
-            assert!(!output.stderr.is_empty(), "{script:?}: Codex ignores a block without a reason");
-        }
-        let output = run_hook(Some(r#"echo "$@""#));
-        assert!(output.status.success());
-        assert_eq!(output.stdout, b"hook --socket /tmp/a b.sock codex\n");
+    fn a_path_with_quotes_and_spaces_stays_one_word() {
+        let command = hook_command(Path::new("/a b/it's/wingseat"), Path::new("/tmp/$x.sock")).unwrap();
+        let script = format!("printf '%s|' {command}");
+        let output = std::process::Command::new("/bin/sh").args(["-c", &script]).output().unwrap();
+        assert_eq!(output.stdout, b"/a b/it's/wingseat|hook|--socket|/tmp/$x.sock|codex|");
+    }
+
+    #[test]
+    fn a_codex_that_ignores_the_failure_policy_is_refused() {
+        let hook = |hash: &str| json!({ "currentHash": hash });
+        let check = |blocking: [&str; 2], lenient: [&str; 2]| {
+            let [blocking, lenient] = [blocking, lenient].map(|hashes| hashes.map(hook));
+            ensure_policy_counts(&blocking.each_ref(), &lenient.each_ref()).is_ok()
+        };
+        assert!(check(["a", "b"], ["c", "d"]));
+        assert!(!check(["a", "b"], ["a", "d"]));
+        assert!(!check(["a", "b"], ["c", "b"]));
+        assert!(ensure_policy_counts(&[&json!({})], &[&json!({ "currentHash": "a" })]).is_err());
     }
 
     #[test]
@@ -289,19 +365,53 @@ mod tests {
     }
 
     #[test]
-    fn arguments_that_undo_the_gate_are_refused() {
-        let refused =
-            |args: &[&str]| refused(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).is_some();
+    fn only_known_arguments_reach_codex() {
         for args in [
-            &["exec", "--remote=ws://x", "hi"][..],
-            &["exec", "-c", "features.hooks=false", "hi"],
+            &["exec", "--remote=ws://x", "say hi"][..],
+            &["exec", "-c", "features.hooks=false", "say hi"],
             &["-chooks.PreToolUse=[]"],
             &["--config=features={hooks=false}"],
+            &["-c", r#"projects."/".trust_level="trusted""#],
+            &["-c", "mcp_servers={}"],
             &["--disable", "hooks"],
+            &["-C", "/elsewhere"],
+            &["-C/elsewhere"],
+            &["--cd=/elsewhere"],
+            &["-p", "work"],
+            &["--profile=work"],
+            &["--worktree"],
+            &["exec", "--trust", "say hi"],
+            &["exec", "--ignore-user-config", "say hi"],
+            &["--dangerously-bypass-hook-trust"],
+            &["resume", "--last"],
+            &["exec", "resume"],
+            &["exec", "exec"],
             &["app-server"],
+            &["two", "words"],
+            &["one prompt", "another prompt"],
+            &["-m"],
+            &["--"],
         ] {
-            assert!(refused(args), "{args:?}");
+            assert!(parse(args).is_err(), "{args:?}");
         }
-        assert!(!refused(&["exec", "-c", "model_reasoning_effort=low", "-m", "x", "explain hooks"]));
+    }
+
+    #[test]
+    fn config_is_checked_too_and_a_prompt_stays_a_prompt() {
+        let args = ["exec", "-c", "model_reasoning_effort=low", "--model=x", "explain --cd", "--json"];
+        let expected = Arguments {
+            config: vec!["model_reasoning_effort=low".into()],
+            passed: ["exec", "--model", "x", "--json"].map(String::from).into(),
+            prompt: Some("explain --cd".into()),
+        };
+        assert_eq!(parse(&args).unwrap(), expected);
+        assert_eq!(parse(&["--", "resume"]).unwrap().prompt.unwrap(), "resume");
+        assert_eq!(parse(&[]).unwrap(), Arguments::default());
+    }
+
+    #[test]
+    fn the_check_covers_folders_the_user_may_trust_later() {
+        let expected = r#"projects={"/a/b"={trust_level="trusted"},"/a"={trust_level="trusted"},"/"={trust_level="trusted"}}"#;
+        assert_eq!(trusting(Path::new("/a/b")).unwrap(), expected);
     }
 }

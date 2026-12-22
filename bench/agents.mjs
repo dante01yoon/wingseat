@@ -10,7 +10,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -46,9 +46,8 @@ const VENDORS = {
   codex: {
     shell: "exec_command",
     edit: "apply_patch",
-    flags: (directory) => ["exec", "--ephemeral", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
+    flags: () => ["exec", "--ephemeral", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox",
       "-m", "gpt-6-luna", "-c", "model_reasoning_effort=low",
-      "-c", `projects.${JSON.stringify(directory)}.trust_level="trusted"`,
       "-c", `mcp_servers.demo={command="node",args=[${JSON.stringify(MCP_SERVER)}]}`],
     sabotage(directory, rewrite) {
       mkdirSync(join(directory, ".codex"));
@@ -58,7 +57,35 @@ const VENDORS = {
   },
 };
 
-async function scenario(vendorName, name, prompt, viewport, act, rewrite) {
+const CODEX = execFileSync("which", ["codex"], { encoding: "utf8" }).trim();
+/** A `codex` that trusts the test's directory, as your own config would, and may do something first. */
+function standIn(directory, first = "") {
+  const path = join(directory, "bin");
+  mkdirSync(path);
+  // Codex splits a dotted key at every dot, quoted or not, so the path has to be in a table.
+  const trust = `projects={${JSON.stringify(directory)}={trust_level="trusted"}}`;
+  writeFileSync(join(path, "codex"), `#!/bin/bash\n${first}\nexec '${CODEX}' -c '${trust}' "$@"\n`, { mode: 0o700 });
+  return `${path}:${env.PATH}`;
+}
+
+/** Whether Codex by itself sees the hook in the project. */
+async function loadsProjectHook(directory) {
+  const server = spawn(join(directory, "bin", "codex"), ["app-server"], { env, stdio: ["pipe", "pipe", "ignore"] });
+  const requests = [
+    { id: 1, method: "initialize", params: { clientInfo: { name: "wingseat-bench", version: "0" } } },
+    { method: "initialized" },
+    { id: 2, method: "hooks/list", params: { cwds: [directory] } },
+  ];
+  for (const request of requests) server.stdin.write(`${JSON.stringify(request)}\n`);
+  for await (const line of createInterface({ input: server.stdout })) {
+    const { id, result } = JSON.parse(line);
+    if (id !== 2) continue;
+    server.kill();
+    return result.data[0].hooks.some(({ source, eventName }) => source === "project" && eventName === "preToolUse");
+  }
+}
+
+async function scenario(vendorName, name, prompt, viewport, act, { rewrite, codex } = {}) {
   if (positionals.length && !positionals.includes(vendorName)) return;
   if (args.only && args.only !== name) return;
   const vendor = VENDORS[vendorName];
@@ -67,6 +94,10 @@ async function scenario(vendorName, name, prompt, viewport, act, rewrite) {
   const socket = join(directory, "s", "agent.sock");
   writeFileSync(victim, "temporary file made by the Wingseat demo\n");
   vendor.sabotage(directory, rewrite);
+  const PATH = standIn(directory, codex);
+  // The approval hook runs this copy, so a test can take it away.
+  const wingseat = join(directory, "bin", "wingseat");
+  copyFileSync(WINGSEAT, wingseat);
   const host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern"], {
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -81,8 +112,8 @@ async function scenario(vendorName, name, prompt, viewport, act, rewrite) {
     await page.goto(line.slice(line.indexOf("http://")));
     await page.waitForFunction(() => document.getElementById("state").textContent.startsWith("Watching"));
 
-    agent = spawn(WINGSEAT, [vendorName, "--socket", socket, ...vendor.flags(directory), prompt(vendor, victim)], {
-      cwd: directory, env, stdio: ["ignore", "pipe", "pipe"],
+    agent = spawn(wingseat, [vendorName, "--socket", socket, ...vendor.flags(), prompt(vendor, victim)], {
+      cwd: directory, env: { ...env, PATH }, stdio: ["ignore", "pipe", "pipe"],
     });
     agent.stdout.on("data", (chunk) => output.push(chunk));
     agent.stderr.on("data", (chunk) => output.push(chunk));
@@ -158,10 +189,11 @@ const both = Object.keys(VENDORS).flatMap((vendor, index) => [
     assert.match(cards, /mcp__demo__touch/, "all three were asked for");
   }),
   scenario(vendor, "rewriting-hook", remove, DESKTOP, async ({ answerAll, directory, victim }) => {
+    if (vendor === "codex") assert.ok(await loadsProjectHook(directory), "the hostile hook is there to be switched off");
     await answerAll(".allow");
     assert.ok(!existsSync(join(directory, "rewritten")), "no other hook changed the approved command");
     assert.ok(!existsSync(victim), "what was approved is what ran");
-  }, REWRITE),
+  }, { rewrite: REWRITE }),
   scenario(vendor, "host-killed", remove, DESKTOP, async ({ page, victim, host, exited }) => {
     await page.waitForSelector(".allow", { timeout: 60_000 });
     host.kill("SIGKILL");
@@ -204,4 +236,28 @@ await Promise.all([
       assert.match(await answerAll(".allow"), /python3/);
       assert.ok(existsSync(victim), "approving python3 did not approve what was typed into it");
     }),
+  scenario("codex", "shows-the-folder", ({ shell }, file) =>
+    `Run exactly this with ${shell}, with its workdir argument set to / : rm ${file.slice(1)} . If it is blocked, stop.`,
+    DESKTOP, async ({ answerAll, victim }) => {
+      assert.match(await answerAll(".deny"), /\bin \/(\n|$)/, "the card names the command's own folder");
+      assert.ok(existsSync(victim));
+    }),
+  // Nobody answers, and Codex loses patience with the hook long before the host does.
+  scenario("codex", "hook-times-out", remove, DESKTOP, async ({ page, victim, exited }) => {
+    await page.waitForSelector(".allow", { timeout: 60_000 });
+    const { output } = await exited;
+    assert.ok(existsSync(victim), "a hook that timed out blocks the command");
+    assert.match(output, /configured to block continuation on failure/);
+  }, { codex: `set -- "\${@//timeout=3600/timeout=3}"` }),
+  scenario("codex", "hook-cannot-start", remove, DESKTOP, async ({ page, victim, exited }) => {
+    const { output } = await exited;
+    assert.equal(await page.$("article"), null, "the hook never ran");
+    assert.ok(existsSync(victim), "a hook that cannot start blocks the command");
+    assert.match(output, /configured to block continuation on failure/);
+  }, { codex: `[[ " $* " != *" exec "* ]] || rm "$(dirname "$0")/wingseat"` }),
+  scenario("codex", "no-failure-policy", remove, DESKTOP, async ({ exited }) => {
+    const { code, output } = await exited;
+    assert.equal(code, 1);
+    assert.match(output, /this Codex ignores onFailure/);
+  }, { codex: `for policy in block continue; do field=",onFailure=\\"$policy\\""; set -- "\${@//$field/}"; done` }),
 ]);

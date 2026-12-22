@@ -51,7 +51,11 @@ pub struct HookInput {
     pub hook_event_name: String,
     pub tool_name: String,
     pub tool_input: Value,
+    /// Where the call runs. Codex puts a command's own `workdir` here.
     pub cwd: String,
+    /// Only Codex says this. `cwd` is then a directory on this Mac and not where the command runs.
+    #[serde(default)]
+    pub tool_target_is_remote: bool,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]

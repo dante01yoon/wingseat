@@ -160,7 +160,7 @@ async fn codex_health(wingseat: &Path, socket: &Path) -> Finding {
             format!("Codex: {error:#}"),
             "Only if you want to use it, run: npm install -g @openai/codex@latest",
         ),
-        Ok(version) => match codex::gated_config(wingseat, socket).await {
+        Ok(version) => match codex::gated_config(wingseat, socket, Vec::new()).await {
             Ok(_) => {
                 good(format!("Codex {version}. It confirmed that it would run the approval hook, alone"))
             }

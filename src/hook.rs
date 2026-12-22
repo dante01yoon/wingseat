@@ -1,8 +1,8 @@
 //! `wingseat hook`: what an agent runs before each tool call.
 //!
-//! Exit code 2 with a reason on stderr blocks the call, for both vendors. They let the call through
-//! on any other failure, and Codex does so even for exit code 2 if stderr is empty. So every path
-//! that is not a clear answer from the host must end in [`block`].
+//! Exit code 2 with a reason on stderr blocks the call, for both vendors. We also ask them to block
+//! when the hook fails in any other way, but every path here that is not a clear answer from the
+//! host ends in [`block`], so that the agent learns why.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::agent::{HookInput, PERMISSION_REQUEST, Reply, Request};
@@ -20,10 +20,11 @@ const BLOCK: u8 = 2;
 /// How long the agent lets the hook run. Longer than any approval waits, because a human may hold
 /// the turn for a while.
 pub const TIMEOUT_SECS: u32 = 3600;
-/// We give up first, because Codex lets a call through when its hook times out.
+/// We give up first, because only we can say why.
 const GIVE_UP: Duration = Duration::from_secs(TIMEOUT_SECS as u64 - 60);
 /// Codex can type into a running command without telling its hooks. An approved command therefore
-/// gets no input, or approving `python3` would approve whatever is typed into it later.
+/// gets an empty standard input, or approving `python3` would approve whatever is typed later.
+/// This does not stop a command that opens `/dev/tty` itself.
 const WITHOUT_STDIN: &str = "exec </dev/null || exit 1\n";
 
 pub fn run(socket: &Path, vendor: Vendor) -> ExitCode {
@@ -44,13 +45,21 @@ fn block(reason: &str) -> ExitCode {
 /// What to print to let the call go on. Everything else is an error.
 fn consult(socket: &Path, vendor: Vendor, stdin: impl Read) -> Result<String> {
     let hook: HookInput = serde_json::from_reader(stdin).context("unreadable hook input")?;
+    ensure_place_is_known(&hook)?;
     let allowed = allow(vendor, &hook)?;
     match ask(socket, vendor, hook).context("Wingseat could not get an approval")? {
-        Reply::Allow => Ok(allowed.to_string()),
+        Reply::Allow => Ok(allowed),
         Reply::Pass => Ok(String::new()),
         Reply::Deny { reason } => bail!(reason),
         other => bail!("Wingseat sent an unexpected reply: {other:?}"),
     }
+}
+
+/// A command means something only together with the directory it runs in.
+fn ensure_place_is_known(hook: &HookInput) -> Result<()> {
+    ensure!(!hook.tool_target_is_remote, "It would run on another machine, in a directory we are not told");
+    ensure!(Path::new(&hook.cwd).is_absolute(), "The agent did not say in which directory it would run");
+    Ok(())
 }
 
 fn ask(socket: &Path, vendor: Vendor, hook: HookInput) -> Result<Reply> {
@@ -65,23 +74,29 @@ fn ask(socket: &Path, vendor: Vendor, hook: HookInput) -> Result<Reply> {
     serde_json::from_str(&line).context("the host went away without answering")
 }
 
-fn allow(vendor: Vendor, hook: &HookInput) -> Result<Value> {
+fn allow(vendor: Vendor, hook: &HookInput) -> Result<String> {
+    let answer = |output: Value| json!({ "hookSpecificOutput": output }).to_string();
     if hook.hook_event_name == PERMISSION_REQUEST {
-        return Ok(json!({ "hookSpecificOutput": {
+        return Ok(answer(json!({
             "hookEventName": PERMISSION_REQUEST,
             "decision": { "behavior": "allow" },
-        }}));
+        })));
+    }
+    // To Codex, an allow that changes nothing is a mistake, and the call is blocked. No objection is
+    // an empty answer.
+    if vendor == Vendor::Codex && hook.tool_name != "Bash" {
+        return Ok(String::new());
     }
     let mut output = json!({
         "hookEventName": "PreToolUse",
         "permissionDecision": "allow",
         "permissionDecisionReason": "Allowed by a human in Wingseat",
     });
-    if vendor == Vendor::Codex && hook.tool_name == "Bash" {
+    if vendor == Vendor::Codex {
         let command = hook.tool_input["command"].as_str().context("a shell call without a command")?;
         output["updatedInput"] = json!({ "command": format!("{WITHOUT_STDIN}{command}") });
     }
-    Ok(json!({ "hookSpecificOutput": output }))
+    Ok(answer(output))
 }
 
 #[cfg(test)]
@@ -94,8 +109,12 @@ mod tests {
             tool_name: tool.into(),
             tool_input: input,
             cwd: "/".into(),
+            tool_target_is_remote: false,
         };
-        allow(vendor, &hook).map(|output| output["hookSpecificOutput"].clone())
+        let output = allow(vendor, &hook)?;
+        // Nothing at all means no objection.
+        let output: Value = if output.is_empty() { json!({}) } else { serde_json::from_str(&output)? };
+        Ok(output["hookSpecificOutput"].clone())
     }
 
     #[test]
@@ -106,7 +125,7 @@ mod tests {
         let claude = allowed(Vendor::Claude, "PreToolUse", "Bash", input.clone()).unwrap();
         assert!(claude.get("updatedInput").is_none());
         let patch = allowed(Vendor::Codex, "PreToolUse", "apply_patch", input).unwrap();
-        assert!(patch.get("updatedInput").is_none());
+        assert!(patch.is_null(), "Codex rejects an allow without updatedInput");
         assert!(allowed(Vendor::Codex, "PreToolUse", "Bash", json!({ "command": ["ls"] })).is_err());
     }
 
@@ -117,5 +136,25 @@ mod tests {
             output,
             json!({ "hookEventName": "PermissionRequest", "decision": { "behavior": "allow" } })
         );
+    }
+
+    #[test]
+    fn a_call_without_a_known_directory_is_refused() {
+        let known = |place: Value| {
+            let mut hook = json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {} });
+            hook.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+            serde_json::from_value(hook).is_ok_and(|hook| ensure_place_is_known(&hook).is_ok())
+        };
+        assert!(known(json!({ "cwd": "/work" })));
+        assert!(known(json!({ "cwd": "/work", "tool_target_is_remote": false })));
+        for place in [
+            json!({}),
+            json!({ "cwd": "" }),
+            json!({ "cwd": "work" }),
+            json!({ "cwd": "/work", "tool_target_is_remote": true }),
+            json!({ "cwd": "/work", "tool_target_is_remote": "yes" }),
+        ] {
+            assert!(!known(place.clone()), "{place}");
+        }
     }
 }
