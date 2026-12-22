@@ -80,7 +80,7 @@ pub async fn run(socket: &Path, vendor: Vendor, args: Vec<String>) -> Result<Exi
 
 fn warn_of(left: usize) -> usize {
     if left > 0 {
-        eprintln!("wingseat: {left} processes that the agent may have started are still running");
+        eprintln!("wingseat: {left} processes that the agent started may still be running");
     }
     left
 }
