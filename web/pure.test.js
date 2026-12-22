@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, heading, nearestPoint, percentile, reveal, screenPoint } from "./pure.js";
+import { Clock, Patience, WHOLE, follow, heading, nearestPoint, percentile, reveal, screenPoint } from "./pure.js";
 
 test("hidden and reordering characters become marks that text cannot imitate", () => {
   assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
@@ -45,4 +45,26 @@ test("frame age survives clock offset, slow pings and RTP wraparound", () => {
 test("percentile picks an actual sample", () => {
   assert.equal(percentile([5, 1, 3], 0.5), 3);
   assert.equal(percentile([5, 1, 3], 1), 5);
+});
+
+test("a silent host is given up on, but a device that slept first listens again", () => {
+  const patience = new Patience(0);
+  for (const now of [1000, 2000, 3000]) assert.ok(patience.lasts(now));
+  assert.ok(!patience.lasts(4000));
+  patience.heard(4100);
+  assert.ok(patience.lasts(5000));
+  assert.ok(patience.lasts(60_000), "just woke up");
+  for (const now of [61_000, 62_000, 63_000]) assert.ok(patience.lasts(now));
+  assert.ok(!patience.lasts(64_000));
+});
+
+test("the picture follows the fingers and never leaves a gap", () => {
+  const box = { width: 400, height: 200 };
+  const [a, b] = [{ x: 150, y: 100 }, { x: 250, y: 100 }];
+  const zoomed = follow(WHOLE, box, [a, b], [{ x: 100, y: 100 }, { x: 300, y: 100 }]);
+  assert.deepEqual(zoomed, { scale: 2, x: -200, y: -100 });
+  assert.deepEqual(follow(zoomed, box, [a], [{ x: 170, y: 90 }]), { scale: 2, x: -180, y: -110 }, "one finger moves it");
+  assert.deepEqual(follow(zoomed, box, [a], [{ x: 9999, y: 9999 }]), { scale: 2, x: 0, y: 0 }, "up to the edge");
+  assert.deepEqual(follow(zoomed, box, [a, b], [a, a]), WHOLE, "never smaller than the page");
+  assert.equal(follow(WHOLE, box, [a, a], [a, b]).scale, 8);
 });

@@ -129,6 +129,21 @@ impl Viewer {
         viewer
     }
 
+    /// Sends the first message and returns the first answer.
+    pub async fn hello(&mut self, message: Value) -> Option<Value> {
+        self.send(message).await;
+        self.next().await
+    }
+
+    pub async fn until(&mut self, kind: &str) -> Value {
+        loop {
+            let message = self.next().await.expect("still connected");
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
     pub async fn send(&mut self, message: Value) {
         self.send_raw(Message::text(message.to_string())).await;
     }

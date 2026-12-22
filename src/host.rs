@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::timeout;
 
-use crate::auth::{Authority, Pairing};
+use crate::auth::{Authority, DeviceId, Devices, Pairing};
 use crate::gate::Gate;
 use crate::input::InputSink;
 use crate::media::Source;
@@ -40,7 +40,9 @@ pub struct Host {
     stopped: watch::Sender<bool>,
     launchers: watch::Sender<Launchers>,
     pub(crate) control: Option<Mutex<Box<dyn InputSink>>>,
+    seat: watch::Sender<Seat>,
     pub(crate) pairing: Pairing,
+    pub(crate) devices: Devices,
     pub(crate) authority: Authority,
     pub(crate) source: Source,
 }
@@ -50,6 +52,14 @@ struct Launchers {
     running: usize,
     /// A launcher went away without confirming that its agent is gone. Stays set.
     unclean: bool,
+}
+
+/// One viewer at a time.
+#[derive(Default)]
+struct Seat {
+    taken_by: Option<DeviceId>,
+    /// The same device is back on a new connection, before we noticed that the old one is dead.
+    wanted_back: bool,
 }
 
 /// One connected launcher, for as long as it is connected.
@@ -88,7 +98,9 @@ impl Host {
             stopped: watch::Sender::new(false),
             launchers: watch::Sender::default(),
             control: config.control.map(Mutex::new),
+            seat: watch::Sender::default(),
             pairing: Pairing::default(),
+            devices: Devices::default(),
             authority: Authority::private(http.local_addr()?)?,
             source: config.source,
         });
@@ -120,6 +132,34 @@ impl Host {
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// Takes the viewer's seat. A device replaces its own earlier connection, never another device's.
+    pub(crate) async fn sit(&self, device: DeviceId) -> bool {
+        let mut seat = self.seat.subscribe();
+        loop {
+            let mut found = None;
+            self.seat.send_modify(|seat| {
+                found = seat.taken_by;
+                match found {
+                    None => *seat = Seat { taken_by: Some(device), wanted_back: false },
+                    Some(sitting) => seat.wanted_back |= sitting == device,
+                }
+            });
+            match found {
+                None => return true,
+                Some(sitting) if sitting != device => return false,
+                Some(_) => drop(seat.wait_for(|seat| seat.taken_by.is_none()).await),
+            }
+        }
+    }
+
+    pub(crate) fn stand_up(&self) {
+        self.seat.send_replace(Seat::default());
+    }
+
+    pub(crate) async fn wanted_back(&self) {
+        let _ = self.seat.subscribe().wait_for(|seat| seat.wanted_back).await;
     }
 
     /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.

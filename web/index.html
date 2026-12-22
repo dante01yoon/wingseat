@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
     <title>Wingseat</title>
     <link rel="stylesheet" href="/style.css" />
     <script type="module" src="/viewer.js"></script>
@@ -11,18 +11,39 @@
     <header>
       <p id="state" role="status">Connecting…</p>
       <p id="latency" title="From the Mac capturing a frame to this browser showing it"></p>
+      <button id="session" type="button" hidden>Session</button>
       <button id="turn" type="button" hidden></button>
       <button id="stop" type="button" class="danger" hidden>Stop session</button>
     </header>
     <main>
-      <video id="screen" autoplay muted playsinline aria-label="Live screen of the Mac"></video>
+      <div id="stage">
+        <video id="screen" autoplay muted playsinline aria-label="Live screen of the Mac"></video>
+      </div>
       <section id="asks" aria-label="Waiting for your approval" aria-live="assertive"></section>
     </main>
+    <div id="keys" role="toolbar" aria-label="Keys">
+      <button id="keyboard" type="button">Keyboard</button>
+      <button type="button" data-key="Escape">esc</button>
+      <button type="button" data-key="Tab">tab</button>
+      <button type="button" data-key="ArrowLeft" aria-label="Left">←</button>
+      <button type="button" data-key="ArrowDown" aria-label="Down">↓</button>
+      <button type="button" data-key="ArrowUp" aria-label="Up">↑</button>
+      <button type="button" data-key="ArrowRight" aria-label="Right">→</button>
+      <textarea id="typing" rows="1" tabindex="-1" aria-label="Types on the Mac"
+        autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+    </div>
+    <dialog id="details" aria-labelledby="devices-title">
+      <h2 id="devices-title">Devices that can come back</h2>
+      <p>Each one paired with a link from the Mac. All are forgotten when the host ends.</p>
+      <ul id="devices"></ul>
+      <form method="dialog"><button>Close</button></form>
+    </dialog>
     <template id="ask">
       <article>
         <h2></h2>
-        <pre tabindex="0"></pre>
-        <pre class="details"></pre>
+        <pre class="text" tabindex="0"></pre>
+        <p class="size"></p>
+        <pre class="details" tabindex="0"></pre>
         <p class="where"></p>
         <p class="clock"></p>
         <footer>

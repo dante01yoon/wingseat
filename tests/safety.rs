@@ -183,6 +183,76 @@ async fn a_failed_picture_is_reported_and_approvals_go_on() {
     assert_allowed(hook).await;
 }
 
+#[tokio::test]
+async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let mut viewer = link.connect_properly().await;
+    let welcome = viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap();
+    assert_eq!((&welcome["type"], &welcome["keep"]), (&json!("welcome"), &json!("while_open")));
+    let back = json!({ "type": "return", "secret": welcome["secret"] });
+    viewer.send(json!({ "type": "take_over" })).await;
+    let waiting = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+
+    // The phone lost its network. Its old connection still looks alive to the host.
+    let mut again = link.connect_properly().await;
+    assert_eq!(again.hello(back.clone()).await.unwrap()["device"], welcome["device"]);
+    assert_blocked(waiting, "viewer disconnected").await;
+    let status = again.status(|_| true).await;
+    assert_eq!((&status["turn"], &status["asks"]), (&json!("human"), &json!([])), "a pause outlives the gap");
+    again.send(json!({ "type": "hand_back" })).await;
+    let next = hook(&host.socket, "Bash").await;
+    let next_id = again.waiting_ask().await;
+    assert_ne!(next_id, id);
+
+    // The link printed in between is no longer good for anything.
+    let stale = host.link().await;
+    let mut intruder = link.connect_properly().await;
+    assert_eq!(intruder.hello(json!({ "type": "pair", "token": stale.token })).await, None);
+    // Nor is a wrong secret, and the viewer who is here does not notice.
+    for secret in ["", "A", &"A".repeat(43), &link.token] {
+        let mut intruder = link.connect_properly().await;
+        let refusal = intruder.hello(json!({ "type": "return", "secret": secret })).await.unwrap();
+        assert_eq!(refusal, json!({ "type": "refused", "busy": false }));
+        assert_eq!(intruder.next().await, None);
+    }
+    again.send(json!({ "type": "decide", "id": next_id, "allow": true })).await;
+    assert_allowed(next).await;
+
+    // Forgetting this very device ends the connection and the way back.
+    again.send(json!({ "type": "forget", "device": welcome["device"] })).await;
+    while let Some(message) = again.next().await {
+        assert_ne!(message["type"], "devices");
+    }
+    let mut refused = link.connect_properly().await;
+    assert_eq!(refused.hello(back).await.unwrap()["type"], "refused");
+    assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
+}
+
+#[tokio::test]
+async fn one_device_cannot_push_another_out_but_can_have_it_forgotten() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let mut first = link.connect_properly().await;
+    let phone = first.hello(json!({ "type": "pair", "token": link.token })).await.unwrap();
+    drop(first);
+    let mut second = Viewer::pair(&host.link().await).await;
+
+    let back = json!({ "type": "return", "secret": phone["secret"] });
+    let mut first = link.connect_properly().await;
+    assert_eq!(first.hello(back.clone()).await.unwrap(), json!({ "type": "refused", "busy": true }));
+
+    second.send(json!({ "type": "devices" })).await;
+    let listed = second.until("devices").await;
+    assert_eq!(listed["devices"].as_array().unwrap().len(), 2);
+    assert!(!listed.to_string().contains(phone["secret"].as_str().unwrap()));
+    second.send(json!({ "type": "forget", "device": phone["device"] })).await;
+    assert_eq!(second.until("devices").await["devices"].as_array().unwrap().len(), 1);
+    let mut first = link.connect_properly().await;
+    assert_eq!(first.hello(back).await.unwrap(), json!({ "type": "refused", "busy": false }));
+}
+
 /// Everything the agent can reach, asked for everything it could try.
 #[tokio::test]
 async fn the_agent_cannot_obtain_the_credential_or_approve() {

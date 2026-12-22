@@ -54,6 +54,54 @@ export function nearestPoint(box, video, { x, y }) {
   ];
 }
 
+/** How long to believe in a connection that has gone quiet. */
+export class Patience {
+  static LIMIT_MS = 4000;
+  /** Checks come once a second. A longer gap means that this device slept, not that the host is gone. */
+  static SLEPT_MS = 2500;
+  #heard;
+  #checked;
+
+  constructor(now) {
+    this.#heard = this.#checked = now;
+  }
+
+  heard(now) {
+    this.#heard = now;
+  }
+
+  lasts(now) {
+    if (now - this.#checked > Patience.SLEPT_MS) this.#heard = now;
+    this.#checked = now;
+    return now - this.#heard < Patience.LIMIT_MS;
+  }
+}
+
+/** The part of the picture in view. At scale 1 all of it is. */
+export const WHOLE = { scale: 1, x: 0, y: 0 };
+const MAX_ZOOM = 8;
+
+/**
+ * Moves and zooms the picture so that it follows the fingers, without leaving gaps at the edges.
+ * Positions are relative to the picture's place on the page.
+ * @param {{scale: number, x: number, y: number}} view
+ * @param {{width: number, height: number}} box
+ * @param {{x: number, y: number}[]} from one or two fingers
+ * @param {{x: number, y: number}[]} to the same fingers now
+ */
+export function follow(view, box, from, to) {
+  const middle = (points) => ({
+    x: points.reduce((sum, { x }) => sum + x, 0) / points.length,
+    y: points.reduce((sum, { y }) => sum + y, 0) / points.length,
+  });
+  const spread = ([a, b]) => (b ? Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) : 1);
+  const [start, end] = [middle(from), middle(to)];
+  const scale = Math.min(MAX_ZOOM, Math.max(1, (view.scale * spread(to)) / spread(from)));
+  const place = (at, was, offset, length) =>
+    Math.min(0, Math.max(length * (1 - scale), at - ((was - offset) * scale) / view.scale));
+  return { scale, x: place(end.x, start.x, view.x, box.width), y: place(end.y, start.y, view.y, box.height) };
+}
+
 /** Estimates how far the Mac's clock is ahead of ours, trusting the fastest round trip. */
 export class Clock {
   #best = Infinity;

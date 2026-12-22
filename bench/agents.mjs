@@ -91,6 +91,9 @@ async function scenario(vendorName, name, prompt, viewport, act, rewrite) {
       const button = await page.waitForSelector(`${selector}:not([disabled])`, { timeout: 60_000 });
       if (args.shots) await page.screenshot({ path: join(args.shots, `${vendorName}-${name}.png`) });
       await button.click();
+      // Allow takes two taps.
+      const again = await page.waitForSelector(`${selector}.confirm:not([disabled])`, { timeout: 1500 }).catch(() => null);
+      await again?.click();
     };
     /** Answers every request until the agent is done, because agents may ask for harmless extras. */
     const answerAll = async (selector) => {

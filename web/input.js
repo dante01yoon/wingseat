@@ -54,8 +54,8 @@ export function forwardInput(video, isDriving, send) {
   const releaseAll = () => held.forEach((code) => key(code, false));
 
   const onKey = (down) => (event) => {
-    // Keys typed on a focused button belong to that button.
-    const isOurs = down ? !(event.target instanceof HTMLButtonElement) : held.has(event.code);
+    // Keys typed on a focused button belong to that button. web/touch.js reads the text field.
+    const isOurs = down ? !event.target.closest?.("button, textarea, dialog") : held.has(event.code);
     if (!isDriving() || !event.code || !isOurs) return;
     event.preventDefault();
     key(event.code, down);

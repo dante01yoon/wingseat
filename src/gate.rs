@@ -84,7 +84,10 @@ pub enum Turn {
 }
 
 enum State {
-    Unwatched,
+    /// Everything is denied. A pause outlives the viewer, who may only have lost the network.
+    Unwatched {
+        next_turn: Turn,
+    },
     /// Asks live in here because without a viewer there is nobody to answer them.
     Watched {
         turn: Turn,
@@ -137,7 +140,7 @@ pub struct AskStatus {
 impl Gate {
     /// `patience` is how long an ask waits for a human before it is denied.
     pub fn new(patience: Duration) -> Self {
-        Self { state: State::Unwatched, next_id: 1, patience }
+        Self { state: State::Unwatched { next_turn: Turn::Agent }, next_id: 1, patience }
     }
 
     /// An agent wants to run a tool. Returns the id of the ask if it has to wait.
@@ -145,7 +148,7 @@ impl Gate {
         let bytes = call.tool.len() + call.cwd.len() + call.input.to_string().len();
         let ask = Ask { call, bytes, deadline: now + self.patience, verdict };
         match &mut self.state {
-            State::Unwatched => ask.answer(NO_VIEWER),
+            State::Unwatched { .. } => ask.answer(NO_VIEWER),
             State::Stopped => ask.answer(STOPPED),
             State::Watched { turn: Turn::Agent, .. } if is_routine(&ask.call) => ask.answer(Verdict::Pass),
             State::Watched { asks, .. }
@@ -183,7 +186,7 @@ impl Gate {
                     TOO_LATE
                 }
             }
-            State::Unwatched => TOO_LATE,
+            State::Unwatched { .. } => TOO_LATE,
             State::Stopped => STOPPED,
         }
     }
@@ -216,15 +219,14 @@ impl Gate {
     }
 
     pub fn viewer_paired(&mut self) {
-        if matches!(self.state, State::Unwatched) {
-            self.state =
-                State::Watched { turn: Turn::Agent, asks: BTreeMap::new(), allowed: BTreeSet::new() };
+        if let State::Unwatched { next_turn: turn } = self.state {
+            self.state = State::Watched { turn, asks: BTreeMap::new(), allowed: BTreeSet::new() };
         }
     }
 
     pub fn viewer_lost(&mut self) {
-        if matches!(self.state, State::Watched { .. }) {
-            self.end(State::Unwatched, VIEWER_LOST);
+        if let State::Watched { turn, .. } = self.state {
+            self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST);
         }
     }
 
@@ -387,6 +389,16 @@ mod tests {
         assert_ne!(id, fresh);
         b.gate.decide(id, true, b.now);
         assert!(is_waiting(&mut fresh_rx));
+    }
+
+    #[test]
+    fn a_pause_outlives_a_lost_viewer() {
+        let mut b = Bench::watched();
+        b.gate.take_over(b.now);
+        b.gate.viewer_lost();
+        assert_eq!(b.ask("Read").1.try_recv(), Ok(NO_VIEWER));
+        b.gate.viewer_paired();
+        assert!(b.ask("Read").0.is_some(), "still paused");
     }
 
     #[test]

@@ -50,17 +50,19 @@ struct Past {
 
 /// Whether someone watched, and whether they had the turn, at the end of this history.
 fn situation(history: &[Past]) -> (bool, bool) {
-    if history.iter().any(|past| past.event == Event::Stop) {
-        return (false, false);
+    let (mut watched, mut paused) = (false, false);
+    for past in history {
+        match past.event {
+            Event::Stop => return (false, false),
+            Event::ViewerPaired => watched = true,
+            Event::ViewerLost => watched = false,
+            // Only someone who is there can press a button. The effect stays when they leave.
+            Event::TakeOver if watched => paused = true,
+            Event::HandBack if watched => paused = false,
+            _ => {}
+        }
     }
-    let lost = history.iter().rposition(|past| past.event == Event::ViewerLost);
-    let since = &history[lost.map_or(0, |index| index + 1)..];
-    let Some(paired) = since.iter().position(|past| past.event == Event::ViewerPaired) else {
-        return (false, false);
-    };
-    let mut turns =
-        since[paired..].iter().filter(|past| matches!(past.event, Event::TakeOver | Event::HandBack));
-    (true, turns.next_back().is_some_and(|past| past.event == Event::TakeOver))
+    (watched, paused)
 }
 
 fn fate(history: &[Past], asked: usize, id: AskId) -> Fate {

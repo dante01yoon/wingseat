@@ -23,14 +23,15 @@ const MUTANTS = [
   ["withdrawing forgets nothing", "asks.remove(&id);\n            allowed.remove(&id);", "let _ = (asks, allowed, id);"],
   ["routine tools pass while the human has the turn", "State::Watched { turn: Turn::Agent, .. } if is_routine", "State::Watched { .. } if is_routine"],
   ["hand back lets every call pass", "asks.extract_if(.., |_, ask| is_routine(&ask.call))", "asks.extract_if(.., |_, _| true)"],
-  ["a lost viewer is ignored", "self.end(State::Unwatched, VIEWER_LOST);", ""],
-  ["a lost viewer allows what waits", "self.end(State::Unwatched, VIEWER_LOST)", "self.end(State::Unwatched, Verdict::Allow)"],
-  ["the next viewer inherits the asks", "if matches!(self.state, State::Unwatched) {", "if !matches!(self.state, State::Watched { .. }) {"],
-  ["stop pauses instead", "self.end(State::Stopped, STOPPED);", "self.end(State::Unwatched, STOPPED);"],
+  ["a lost viewer is ignored", "self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST);", ""],
+  ["a lost viewer allows what waits", "self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST)", "self.end(State::Unwatched { next_turn: turn }, Verdict::Allow)"],
+  ["a pause ends with the viewer", "State::Unwatched { next_turn: turn }, VIEWER_LOST", "State::Unwatched { next_turn: { let _ = turn; Turn::Agent } }, VIEWER_LOST"],
+  ["pairing revives a stopped session", "if let State::Unwatched { next_turn: turn } = self.state {", "if let Some(turn) = match self.state { State::Unwatched { next_turn } => Some(next_turn), State::Stopped => Some(Turn::Agent), _ => None } {"],
+  ["stop pauses instead", "self.end(State::Stopped, STOPPED);", "self.end(State::Unwatched { next_turn: Turn::Agent }, STOPPED);"],
   ["ids are reused", "self.next_id += 1;", "self.next_id = asks.len() as AskId + 2;"],
   ["asks have no limit", "if asks.len() >= MAX_ASKS", "if false && asks.len() >= MAX_ASKS"],
   ["everything is routine", "call.purpose == Purpose::Run &&", "call.purpose == Purpose::Run ||"],
-  ["without a viewer everything passes", "State::Unwatched => ask.answer(NO_VIEWER)", "State::Unwatched => ask.answer(Verdict::Pass)"],
+  ["without a viewer everything passes", "State::Unwatched { .. } => ask.answer(NO_VIEWER)", "State::Unwatched { .. } => ask.answer(Verdict::Pass)"],
 ];
 
 const files = execFileSync("git", ["ls-files", "-co", "--exclude-standard"], { cwd: root, encoding: "utf8" });
