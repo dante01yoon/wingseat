@@ -8,7 +8,7 @@ use wingseat::gate::Vendor;
 use wingseat::host::{Config, Host};
 use wingseat::input::{Injector, InputSink};
 use wingseat::media::Source;
-use wingseat::{agent, hook, launch};
+use wingseat::{agent, doctor, hook, launch};
 
 const USAGE: &str = "\
 Watch the AI agent working on your Mac from any browser, approve what matters, take over any time.
@@ -22,6 +22,9 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
   wingseat claude [ARGS...]
   wingseat codex [ARGS...]
       Run Claude Code or Codex with every risky action waiting for the viewer. Use another terminal.
+
+  wingseat doctor
+      Check permissions, agents and hooks, and say how to fix what is wrong. Changes nothing.
 
 All take --socket PATH before other options to use a socket other than ~/.wingseat/agent.sock.";
 
@@ -42,6 +45,10 @@ fn main() -> Result<ExitCode> {
         Some("host") => serve(host_config(args, socket)?),
         Some("claude" | "codex") => {
             tokio::runtime::Runtime::new()?.block_on(launch::run(&socket, vendor(command.as_ref())?, args))
+        }
+        Some("doctor") => {
+            ensure!(args.is_empty(), "doctor takes no options\n\n{USAGE}");
+            tokio::runtime::Runtime::new()?.block_on(doctor::run(&socket))
         }
         Some("--help" | "-h") => {
             println!("{USAGE}");

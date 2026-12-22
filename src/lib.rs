@@ -6,6 +6,7 @@ mod auth;
 mod card;
 mod claude;
 mod codex;
+pub mod doctor;
 pub mod gate;
 pub mod hook;
 pub mod host;
