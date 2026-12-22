@@ -74,10 +74,19 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 
 | Way back | Verdict |
 |---|---|
-| Random secret per device, kept only in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| Random secret per device, in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| The same secret in the tab's `sessionStorage` | **Chosen for other devices in the tailnet**, so that a reload works. Not on this Mac, where the agent can read the browser's files |
+| `localStorage` or IndexedDB | Outlives the tab, and every tab at the address can read it. That buys nothing a reload needs |
+| A key that JavaScript cannot export (WebCrypto) | Needs HTTPS or localhost, so not the page over Tailscale. On localhost the key would still be in the browser's files |
 | WebAuthn (Face ID) | Stronger: the secret never leaves the phone. But it needs HTTPS or localhost, a list of keys the agent must not edit, and a scan after every short interruption. Still a good idea for the approval itself |
 | HTTPS through `tailscale serve` | The agent can reconfigure it, and would then sit in the middle |
 | A cookie | Goes to every port on the Mac |
+
+`WayBack` in `src/auth.rs` has three values: none, page and tab. The host works it out for each connection and says it first, so the page cannot store or send a secret on its own judgement.
+
+A secret is replaced each time it is used, with one step in between. The host keeps the old one until the first ping after the new one was sent, because the page stores the new one before it pings. Without that step, a phone that loses its network at the wrong moment would need a new link.
+
+Ctrl-\ is the signal for taking back all devices because it needs no reading from the terminal, which would suspend a host in the background, and no command on the agent's socket.
 
 The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
 

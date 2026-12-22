@@ -43,19 +43,29 @@ The pairing link carries a 256-bit random token that works once, compared in con
 
 ## Coming back without a new link
 
-A paired browser can get a second random secret, its own, to come back with after a lost connection. It is as good as a pairing link, so what matters is who else could get it.
+A paired browser can get a second random secret, its own, to come back with after a lost connection or a reload. It is as good as a pairing link, so what matters is who else could get it. The host decides that for every connection:
 
-- **Only the open page has it.** Nothing is stored in the browser, so after a reload you need a new link. That is the price for not writing it to files, which the agent can read if the browser is on this Mac.
-- **Only a safe connection gets it.** Safe means that the browser is on this Mac, or on another device in your tailnet. Everywhere else, anyone on the network could read it on the way, so every interruption needs a new link.
-- **An address proves nothing**, because other networks use Tailscale's range too. The host asks the Tailscale on this Mac, with `tailscale status` and `tailscale whois`, whether the address is its own and whether the browser's is another device it knows. Without a clear yes, or without the `tailscale` command, the connection is not safe.
-- **The host checks this for every connection and speaks first.** If the connection is no longer safe, the page drops the secret without sending it. If a secret arrives over an unsafe connection anyway, or from another address than the one that paired, the host makes it worthless.
-- **One gap is left.** If something else answers at the Mac's address, say because Tailscale is off on the phone, it can claim to be the host and be sent the secret. The secret then still works only from the phone's own address in your tailnet. A page that is shown by an impostor can also mislead you.
+| The browser is | Others who could read the secret | Way back |
+|---|---|---|
+| on another device in your tailnet | programs on that device | after a lost connection **and a reload**. The tab stores the secret |
+| on this Mac | the agent, in the browser's files. `Read` runs without asking | after a lost connection. The page keeps the secret in memory, and a reload needs a new link |
+| anywhere else, such as on a LAN address | anyone on the network, on the way | none. The host never sends a secret |
 
-- The host keeps the list of devices only in memory. In a file, the agent could add itself. When the host ends, every device is forgotten.
+The page says which one applies, under **Session**.
+
+- **The secret changes each time.** Coming back gives the browser a new secret. The old one stops working once the page shows that it has the new one, which its first ping does. Until then both work, or an answer lost on the way would lock you out. An old copy is therefore worthless, for example from a backup or a duplicated tab. A copy of the current secret is not.
+- **It lives as long as the tab at most.** The page uses `sessionStorage`, which other tabs and other ports of the Mac cannot read. It deletes the secret when the host refuses it, when the session ends, when another tab takes over, and when a connection is not safe enough to store it. The host forgets a device 12 hours after it left, and all devices when it ends. A browser may write `sessionStorage` to disk and may bring it back with a reopened tab.
+- **An address proves nothing**, because other networks use Tailscale's range too. The host asks the Tailscale on this Mac, with `tailscale status` and `tailscale whois`, whether the address is its own and whether the browser's is another device it knows. Without a clear yes, or without the `tailscale` command, the browser counts as "anywhere else".
+- **The host checks this for every connection and speaks first.** If the connection is no longer safe, the page deletes the secret without sending it, wherever it kept it. If a secret arrives over an unsafe connection anyway, or from another address than the one that paired, the host makes it worthless.
+- **One gap is left.** If something else answers at the Mac's address, say because Tailscale is off on the phone, it can claim to be the host and be sent the secret, or serve a page of its own that reads it from the tab. The secret then still works only from the phone's own address in your tailnet. A page that is shown by an impostor can also mislead you.
+- **"Another device" is Tailscale's word.** A second Tailscale running on this Mac, in a virtual machine or inside an app, counts as another device. A browser that connects through it stores its secret on this Mac.
+
+**Taking it back.** Press Ctrl-\ in the host's terminal. That forgets every device, ends the connection of the one that is watching and denies what is waiting. The agent goes on running, with nobody to allow anything, until you open the new link. **Session** on the page forgets a single device. Either takes effect at once, also for a device that is just coming back. Ending the host does the same and stops the agent too. The agent could send the same signal with a command that you allow. That denies everything and prints a new link, which is [as readable as any other](#what-it-does-not-protect-against).
+
+- The host keeps the list of devices only in memory. In a file, the agent could add itself.
 - There is no cookie. Browsers send cookies to every port of a host, including a server the agent started.
 - A device can replace its own old connection. It cannot push out another device.
-- **Session** on the page lists the devices and can forget one. That takes effect at once, also for a device that is just coming back. If you lose the only device, stop the host at the Mac. A device is also forgotten, and gone from the list, 12 hours after it left.
-- After the host has ended, something else could listen on its port and receive the secret from a page that is still trying. By then it opens nothing.
+- After the host has ended, something else could listen on its port and receive the secret from a page that is still trying, or that you reload. By then it opens nothing.
 
 We do not use `tailscale serve`. The agent, as the same user, could point it at a server of its own, which would then sit between the page and the host.
 
@@ -84,5 +94,5 @@ The agent runs as the same macOS user as the host. That user can do a lot, so **
 - **Stop ends what it can find.** It looks for new descendants of the agent five times a second and ends those it has seen, including ones born meanwhile. It checks start times, so a reused process id is safe apart from the instant between check and signal. A process that lost its parent between two looks cannot be told from a stranger. Stop leaves it alone, and the page says that something may still be running if it is in one of the agent's process groups. In a group of its own it escapes unseen. If macOS does not let us see every process, or one now runs as another user, such as `sudo`, the page says so too. A hostile process of the same user could also send the launcher's confirmation itself. When the agent ends by itself, what it left running stays.
 - **Stop waits for a suspended agent.** Ctrl-Z also suspends the launcher, which would have to end the agent. The host denies everything at once, reports after 6 seconds that something may still be running, and ends. The agent ends when you bring it back with `fg`.
 - **Input at the Mac itself does not pause the agent.** Only the viewer can.
-- **A phone left unlocked can approve.** Allowing asks for no fingerprint or face.
-- **A LAN connection is not encrypted.** The page, the token and your approvals travel over plain HTTP, so someone on the network can read or change them. The video is encrypted, but its keys are agreed over that same connection. A browser on a LAN address also cannot come back by itself. Use Tailscale, which encrypts everything, or stay on localhost. Do not use `tailscale funnel` or another public tunnel.
+- **A phone left unlocked can approve.** Allowing asks for no fingerprint or face. Reloading or reopening the tab does not log it out. If the phone is lost, press Ctrl-\ in the host's terminal.
+- **A LAN connection is not encrypted.** The page, the token and your approvals travel over plain HTTP, so someone on the network can read or change them. The video is encrypted, but its keys are agreed over that same connection. A browser on a LAN address also cannot come back by itself, neither after an interruption nor after a reload. Use Tailscale, which encrypts everything, or stay on localhost. Do not use `tailscale funnel` or another public tunnel.
