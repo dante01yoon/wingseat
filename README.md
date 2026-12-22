@@ -50,12 +50,12 @@ While it runs:
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
 - **Stop session** kills the agent and the command it is running, then ends the host. If you suspended the agent with Ctrl-Z, it ends when you bring it back with `fg`.
-- **Ctrl-\** in the host's terminal forgets every paired device at once, for example when you lost your phone. The next link lets you back in.
+- **Ctrl-\** in the host's terminal forgets every paired device at once, for example when you lost your phone. The host has to be in the foreground there. The next link lets you back in.
 - **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only a plain program name and a hash.
 
 On a phone with control: tap to click, swipe to scroll, hold and move to drag, hold and let go to right-click, pinch to zoom, and **Keyboard** to type.
 
-If the connection drops, the page comes back by itself. Requests that were waiting stay denied. A reload works too if the page is on another device over Tailscale. A phone may reload a page that was long in the background. In a browser on the Mac itself, a reload needs the new link that the host prints. On a LAN address, or if the `tailscale` command is missing, every interruption does. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
+If the connection drops, the page comes back by itself. Requests that were waiting stay denied. A reload works too if the page is on another device over Tailscale. A phone may reload a page that was long in the background. Do not open that address on the Mac through a proxy on another device: [the agent could read the stored secret](docs/THREAT_MODEL.md#coming-back-without-a-new-link). In a browser on the Mac itself, a reload needs the new link that the host prints. On a LAN address, or if the `tailscale` command is missing, every interruption does. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
 ## Test it
 

@@ -50,9 +50,9 @@ impl Pairing {
         self.0.lock().unwrap().take_if(|token| token.is(presented)).is_some()
     }
 
-    /// Someone is watching, so nobody else needs a link.
-    pub fn retire(&self) {
-        *self.0.lock().unwrap() = None;
+    /// Returns whether there was a link that nobody has used.
+    pub fn retire(&self) -> bool {
+        self.0.lock().unwrap().take().is_some()
     }
 }
 
@@ -91,7 +91,8 @@ pub enum WayBack {
     /// It is on this Mac, where the agent can read what browsers store. The page keeps the secret in
     /// memory, which a reload ends.
     Page,
-    /// It is on another device, so the tab may store the secret and survive a reload.
+    /// Its connection comes from another node of the tailnet, so the tab may store the secret and
+    /// survive a reload. That node may be a proxy, with the browser on this Mac after all.
     Tab,
 }
 

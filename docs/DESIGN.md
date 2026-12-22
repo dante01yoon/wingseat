@@ -75,7 +75,7 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 | Way back | Verdict |
 |---|---|
 | Random secret per device, in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
-| The same secret in the tab's `sessionStorage` | **Chosen for other devices in the tailnet**, so that a reload works. Not on this Mac, where the agent can read the browser's files |
+| The same secret in the tab's `sessionStorage` | **Chosen for connections from other tailnet nodes**, so that a reload works. Not on this Mac, where the agent can read the browser's files. A proxy on another node [hides that](THREAT_MODEL.md#coming-back-without-a-new-link) |
 | `localStorage` or IndexedDB | Outlives the tab, and every tab at the address can read it. That buys nothing a reload needs |
 | A key that JavaScript cannot export (WebCrypto) | Needs HTTPS or localhost, so not the page over Tailscale. On localhost the key would still be in the browser's files |
 | WebAuthn (Face ID) | Stronger: the secret never leaves the phone. But it needs HTTPS or localhost, a list of keys the agent must not edit, and a scan after every short interruption. Still a good idea for the approval itself |
@@ -83,6 +83,10 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 | A cookie | Goes to every port on the Mac |
 
 `WayBack` in `src/auth.rs` has three values: none, page and tab. The host works it out for each connection and says it first, so the page cannot store or send a secret on its own judgement.
+
+The seat and the gate have a lock each, always taken in that order. Admitting a viewer and forgetting devices hold both, so an Allow cannot be delivered between the two halves of a revocation. The gate numbers its viewers, and a connection acts under its number.
+
+A replaced tab does not try again by itself. Two live tabs would then take the seat from each other forever. It keeps its secret and asks for a reload.
 
 A secret is replaced each time it is used, with one step in between. The host keeps the old one until the first ping after the new one was sent, because the page stores the new one before it pings. Without that step, a phone that loses its network at the wrong moment would need a new link.
 

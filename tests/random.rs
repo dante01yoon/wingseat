@@ -247,7 +247,7 @@ fn session(seed: u64, tally: &mut Tally) {
             Event::TakeOver => gate.take_over(clock),
             Event::HandBack => gate.hand_back(clock),
             Event::ViewerLost => gate.viewer_lost(),
-            Event::ViewerPaired => gate.viewer_paired(),
+            Event::ViewerPaired => drop(gate.viewer_paired()),
             Event::Stop => gate.stop(),
             Event::Tick => drop(gate.expire(clock)),
         }

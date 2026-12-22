@@ -43,7 +43,7 @@ const connection = new Connection(token, {
     showPictureLost("reconnecting");
   },
   over: (why) =>
-    end(why === "replaced" ? "This session continues in another tab." : "Not connected, so nothing gets approved. Open the newest link printed on the Mac. A page comes back after a reload only if it was opened on another device over Tailscale."),
+    end(why === "replaced" ? "This session continues in another tab. If it does not, reload this one." : "Not connected, so nothing gets approved. Open the newest link printed on the Mac. A page comes back after a reload only if it was opened on another device over Tailscale."),
 });
 
 const handlers = {

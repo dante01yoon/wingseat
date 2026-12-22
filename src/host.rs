@@ -8,12 +8,11 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
-use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::time::timeout;
 
 use crate::auth::{Arrival, Authority, DeviceStatus, Pairing, Seat};
-use crate::gate::Gate;
+use crate::gate::{Gate, ViewerId};
 use crate::input::InputSink;
 use crate::log::Log;
 use crate::media::Source;
@@ -122,7 +121,6 @@ impl Host {
         let result = tokio::select! {
             result = viewer::serve(http, host.clone(), Arc::new(on_link)) => result,
             result = agent::serve(agents, host.clone()) => result,
-            result = host.forget_on_quit() => result,
             () = host.expire_asks() => Ok(()),
             () = async { host.shutdown().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
         };
@@ -141,8 +139,9 @@ impl Host {
         self.gate.lock().unwrap().status(Instant::now())
     }
 
-    pub(crate) fn is_humans_turn(&self) -> bool {
-        self.gate.lock().unwrap().is_humans_turn()
+    pub(crate) fn has_the_turn(&self, viewer: ViewerId) -> bool {
+        let gate = self.gate.lock().unwrap();
+        gate.is_watched_by(viewer) && gate.is_humans_turn()
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
@@ -156,14 +155,53 @@ impl Host {
         result.expect("send_modify calls its argument")
     }
 
-    /// Lets a known device sit down. It replaces its own earlier connection, never another device's.
-    /// Its secret is checked anew at the moment it gets the seat.
-    pub(crate) async fn come_back(&self, secret: &str, from: Option<IpAddr>) -> Arrival {
+    /// Who may watch and what may run change together here, so that nobody can act in between. The
+    /// seat's lock always comes first.
+    fn seat_and_gate<T>(&self, action: impl FnOnce(&mut Seat, &mut Gate) -> T) -> T {
+        let result = self.seat(|seat| action(seat, &mut self.gate.lock().unwrap()));
+        self.changes.send_modify(|version| *version += 1);
+        result
+    }
+
+    /// The only way to become the viewer. `sit` says whether this browser gets the seat.
+    pub(crate) fn admit(&self, sit: impl FnOnce(&mut Seat) -> Arrival) -> Result<ViewerId, Arrival> {
+        self.seat_and_gate(|seat, gate| match sit(seat) {
+            Arrival::Seated(_) => {
+                self.pairing.retire();
+                Ok(gate.viewer_paired())
+            }
+            refusal => Err(refusal),
+        })
+    }
+
+    /// Forgets devices. Once it returns, nothing that a forgotten viewer allowed can still start, and
+    /// a forgotten device that was just coming back is not the viewer.
+    pub(crate) fn revoke(&self, forget: impl FnOnce(&mut Seat)) {
+        self.seat_and_gate(|seat, gate| {
+            forget(seat);
+            if seat.is_revoked() {
+                gate.viewer_lost();
+            }
+        });
+    }
+
+    /// Does nothing if this is not the viewer any more.
+    pub(crate) fn as_viewer(&self, viewer: ViewerId, action: impl FnOnce(&mut Gate)) {
+        self.gate(|gate| {
+            if gate.is_watched_by(viewer) {
+                action(gate);
+            }
+        });
+    }
+
+    /// Admits a known device. It replaces its own earlier connection, never another device's. Its
+    /// secret is checked anew at the moment it gets the seat.
+    pub(crate) async fn come_back(&self, secret: &str, from: Option<IpAddr>) -> Result<ViewerId, Arrival> {
         let mut seat = self.seat.subscribe();
         loop {
-            match self.seat(|seat| seat.come_back(secret, from, Instant::now())) {
-                Arrival::Wait => drop(seat.wait_for(|seat| !seat.is_taken()).await),
-                arrival => return arrival,
+            match self.admit(|seat| seat.come_back(secret, from, Instant::now())) {
+                Err(Arrival::Wait) => drop(seat.wait_for(|seat| !seat.is_taken()).await),
+                result => return result,
             }
         }
     }
@@ -178,25 +216,6 @@ impl Host {
 
     pub(crate) async fn revoked(&self) {
         let _ = self.seat.subscribe().wait_for(Seat::is_revoked).await;
-    }
-
-    /// Forgets devices. If the viewer is one of them, what is waiting is denied here, before its
-    /// connection has noticed.
-    pub(crate) fn revoke(&self, forget: impl FnOnce(&mut Seat)) {
-        self.seat(forget);
-        if self.seat.borrow().is_revoked() {
-            self.gate(Gate::viewer_lost);
-        }
-    }
-
-    /// Ctrl-\ in the host's terminal. Reading keys instead would suspend a host in the background.
-    async fn forget_on_quit(&self) -> Result<()> {
-        let mut quit = signal(SignalKind::quit())?;
-        while quit.recv().await.is_some() {
-            self.revoke(Seat::forget_all);
-            eprintln!("All devices are forgotten. Only a new link lets one in.");
-        }
-        Ok(())
     }
 
     /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.
@@ -235,5 +254,69 @@ impl Host {
                 self.changes.send_modify(|version| *version += 1);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gate::{Purpose, ToolCall, Vendor, Verdict};
+    use tokio::sync::oneshot;
+
+    const HOME: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+
+    fn host(name: &str) -> Host {
+        let path = std::env::temp_dir().join(format!("wingseat-{name}-{}", std::process::id()));
+        let host = Host::for_test(Log::open(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        host
+    }
+
+    fn pair(host: &Host) -> ViewerId {
+        host.admit(|seat| seat.pair("iPhone", HOME, Instant::now())).unwrap()
+    }
+
+    fn ask(host: &Host) -> (u64, oneshot::Receiver<Verdict>) {
+        let (tx, rx) = oneshot::channel();
+        let call = ToolCall {
+            vendor: Vendor::Claude,
+            purpose: Purpose::Run,
+            tool: "Bash".into(),
+            input: "rm x".into(),
+            cwd: "/".into(),
+        };
+        (host.gate(|gate| gate.ask(call, tx, Instant::now())).expect("someone watches"), rx)
+    }
+
+    /// The hook has its allow and is about to have it delivered. It tries at the worst moment, when
+    /// the device is already forgotten but `revoke` has not returned.
+    #[test]
+    fn an_allow_cannot_slip_through_while_its_device_is_forgotten() {
+        let host = host("slip");
+        let viewer = pair(&host);
+        let (id, _answer) = ask(&host);
+        host.as_viewer(viewer, |gate| gate.decide(id, true, Instant::now()));
+        host.revoke(|seat| {
+            seat.forget_all();
+            if let Ok(mut gate) = host.gate.try_lock() {
+                assert_ne!(gate.deliver(id), Verdict::Allow, "it ran for a forgotten device");
+            }
+        });
+        assert_ne!(host.gate(|gate| gate.deliver(id)), Verdict::Allow);
+    }
+
+    #[test]
+    fn a_replaced_connection_cannot_answer_for_the_next_one() {
+        let host = host("replaced");
+        let old = pair(&host);
+        host.as_viewer(old, Gate::viewer_lost);
+        host.seat(|seat| seat.stand_up(Instant::now()));
+        let new = pair(&host);
+        let (id, mut answer) = ask(&host);
+        host.as_viewer(old, |gate| gate.decide(id, true, Instant::now()));
+        host.as_viewer(old, Gate::viewer_lost);
+        assert!(answer.try_recv().is_err(), "still waiting");
+        host.as_viewer(new, |gate| gate.decide(id, true, Instant::now()));
+        assert_eq!(host.gate(|gate| gate.deliver(id)), Verdict::Allow);
     }
 }

@@ -34,8 +34,9 @@ beforeEach((t) => {
 /** A page opened with this token. `log` collects what it was told. */
 function open(token) {
   const log = [];
-  const on = { open() {}, message() {}, lost: () => log.push("lost"), over: (why) => log.push(why) };
-  new Connection(token, on).open();
+  const on = { open: () => connection.ping(), message() {}, lost: () => log.push("lost"), over: (why) => log.push(why) };
+  const connection = new Connection(token, on);
+  connection.open();
   return log;
 }
 
@@ -121,8 +122,10 @@ test("after a reload the tab returns with what it stored, and stores the next se
   assert.deepEqual(sockets[1].sent, []);
   sockets[1].say(hello("tab"));
   assert.deepEqual(sockets[1].sent, [{ type: "return", secret: "s" }]);
-  sockets[1].send = () => assert.deepEqual([...stored.values()], ["next"]);
+  const storedAtPing = [];
+  sockets[1].send = (text) => storedAtPing.push([JSON.parse(text).type, ...stored.values()]);
   sockets[1].say(welcome("next"));
+  assert.deepEqual(storedAtPing, [["ping", "next"]]);
 });
 
 test("on the Mac itself and where others may listen, nothing is stored", () => {
@@ -141,13 +144,32 @@ test("a stored secret is deleted and never sent once others may listen", () => {
   assert.deepEqual([log, sockets[1].sent, stored.size], [["unknown"], [], 0]);
 });
 
-test("a stored secret goes when the host refuses it, another tab takes over, or the session ends", () => {
-  for (const last of [{ type: "refused", busy: false }, { type: "replaced" }]) {
-    sockets = [];
-    stores();
-    sockets[0].say(last);
-    assert.equal(stored.size, 0, last.type);
-  }
+test("a stored secret leaves the tab at once if the browser turns out to be on the Mac, even without an answer", (t) => {
+  stores();
+  open("");
+  sockets[1].say(hello("page"));
+  assert.equal(stored.size, 0);
+  sockets[1].onclose();
+  t.mock.timers.tick(1000);
+  sockets[2].say(hello("page"));
+  assert.deepEqual([sockets[2].sent, stored.size], [[{ type: "return", secret: "s" }], 0], "only this page still has it");
+  assert.deepEqual([open(""), sockets.length], [["unknown"], 3], "a reload does not");
+});
+
+test("a replaced tab stops, but can return after a reload if the other tab never got its secret", (t) => {
+  stores();
+  sockets[0].say({ type: "replaced" });
+  t.mock.timers.tick(60_000);
+  assert.equal(sockets.length, 1);
+  open("");
+  sockets[1].say(hello("tab"));
+  assert.deepEqual(sockets[1].sent, [{ type: "return", secret: "s" }]);
+});
+
+test("a stored secret goes when the host refuses it", () => {
+  stores();
+  sockets[0].say({ type: "refused", busy: false });
+  assert.equal(stored.size, 0);
   sockets = [];
   stores();
   open("");

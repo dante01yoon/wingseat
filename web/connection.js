@@ -73,7 +73,8 @@ export class Connection {
   /** Waits for the host's word, because on a connection others can read the secret must not be sent. */
   #introduce(wayBack) {
     this.#wayBack = wayBack;
-    if (wayBack !== "page" && wayBack !== "tab") this.#keep(null);
+    // Also takes it out of the tab if it may not be there any more, whatever the host answers next.
+    this.#keep(wayBack === "page" || wayBack === "tab" ? this.#secret : null);
     if (this.#token) this.#say("pair", { token: this.#token });
     else if (this.#secret) this.#say("return", { secret: this.#secret });
     else this.#finish("unknown");
@@ -96,7 +97,9 @@ export class Connection {
     } else if (message.type === "refused") {
       this.#finish("unknown");
     } else if (message.type === "replaced") {
-      this.#finish("replaced");
+      // The secret stays. If the other tab never gets the next one, this tab can still return with it.
+      this.#drop();
+      this.#on.over("replaced");
     } else {
       this.#on.message(message);
     }

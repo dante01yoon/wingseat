@@ -65,12 +65,12 @@ try {
       await page.reload();
       await says(page, "Watching");
       times.push(Math.round(performance.now() - start));
+      await isLive(page);
       const next = await stored(page);
       assert.ok(next && next !== last, "every return brings a new secret");
       last = next;
     }
-    await isLive(page);
-    console.log(`ok  5 reloads came back with a picture, in ${times.join(", ")} ms`);
+    console.log(`ok  5 reloads: watching again after ${times.join(", ")} ms, and each time a picture followed`);
 
     const cdp = await browser.target().createCDPSession();
     const { targetInfos } = await cdp.send("Target.getTargets");

@@ -252,7 +252,7 @@ fn ask<T>(pid: i32, flavor: libc::c_int) -> io::Result<T> {
 mod tests {
     use super::*;
     use std::process::Stdio;
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::process::Command;
 
     fn shell(script: &str) -> Child {
@@ -260,6 +260,7 @@ mod tests {
         command
             .args(["-c", script])
             .process_group(0)
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
@@ -376,15 +377,21 @@ mod tests {
         // The inner shell leaves its command behind in a group of its own, like a server put in the
         // background.
         for looks in [true, false] {
-            let mut agent = shell("(set -m; sleep 5 >&- & echo $!; sleep 0.4); sleep 5");
+            let mut agent = shell("(set -m; sleep 600 >&- & echo $!; read line); sleep 600");
             let mut family = Family::of(&agent).unwrap();
             let left_behind = printed(&mut agent).await;
             if looks {
                 family.look();
             }
-            sleep(Duration::from_millis(500)).await;
+            // Only now may the inner shell leave.
+            agent.stdin.as_mut().unwrap().write_all(b"\n").await.unwrap();
+            while look_up(left_behind.pid).unwrap().expect("nobody ended it yet").parent != 1 {
+                sleep(RESCAN).await;
+            }
             family.end(&mut agent).await.unwrap();
-            assert_eq!(left_behind.is_alive().unwrap(), !looks);
+            let is_alive = left_behind.is_alive().unwrap();
+            left_behind.signal(libc::SIGKILL);
+            assert_eq!(is_alive, !looks);
         }
     }
 }

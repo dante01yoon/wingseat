@@ -21,7 +21,7 @@ export function reveal(text) {
 }
 
 const RELOAD_NOTES = {
-  tab: "This page comes back by itself after a reload. Closing the tab ends that.",
+  tab: "This page comes back by itself after a reload, because the browser stores a secret for it. Do not open it on the Mac through a proxy on another device: the agent could read that secret.",
   page: "This browser is on the Mac, where the agent could read what it stores. So this page stores nothing, and after a reload you need a new link.",
   none: "This connection is not encrypted, so others on the network could copy a way back. After a reload or an interruption you need a new link. Over Tailscale you do not.",
   blocked: "This browser does not let the page store anything. After a reload you need a new link.",

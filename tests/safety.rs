@@ -2,11 +2,14 @@
 
 mod common;
 
+use std::process::Stdio;
 use std::time::Duration;
 
 use common::*;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Command;
+use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message};
 
 #[tokio::test]
@@ -283,6 +286,62 @@ async fn the_mac_takes_back_every_device() {
     assert_blocked(hook(&socket, "Bash").await, "No one is watching").await;
     // The host goes on, and only its new link lets someone in.
     Viewer::pair(&next_link(&mut lines).await).await;
+}
+
+/// The real key in a real terminal, while nobody watches.
+#[tokio::test]
+async fn ctrl_backslash_also_replaces_an_unused_link() {
+    let mut terminal = Command::new("/usr/bin/script")
+        .args(["-q", "/dev/null", WINGSEAT, "host", "--socket"])
+        .arg(fresh_socket())
+        .args(["--listen", "127.0.0.1:0", "--test-pattern"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut keyboard = terminal.stdin.take().unwrap();
+    let mut screen = BufReader::new(terminal.stdout.take().unwrap()).lines();
+    let old = next_link(&mut screen).await;
+    keyboard.write_all(b"\x1c").await.unwrap();
+    let new = loop {
+        let line = timeout(Duration::from_secs(5), screen.next_line()).await.expect("a new link");
+        let line = line.unwrap().expect("the host goes on");
+        if line.contains("http://") {
+            break Link::parse(&line);
+        }
+    };
+    assert_eq!(new.address, old.address, "it is the same host");
+    let mut intruder = old.connect_properly().await;
+    assert_eq!(intruder.hello(json!({ "type": "pair", "token": old.token })).await, None);
+    Viewer::pair(&new).await;
+}
+
+/// A duplicated tab asks to come back and dies before the welcome. The first tab has already left the
+/// seat for it.
+#[tokio::test]
+async fn a_replacement_that_dies_does_not_lock_the_device_out() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let link = host.link().await;
+    let mut first = link.connect_properly().await;
+    let secret = first.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
+    first.settle().await;
+    let waiting = hook(&host.socket, "Bash").await;
+    first.waiting_ask().await;
+
+    let mut copy = link.connect_properly().await;
+    copy.send(json!({ "type": "return", "secret": secret })).await;
+    drop(copy);
+    first.until("replaced").await;
+    assert_blocked(waiting, "viewer disconnected").await;
+
+    let (mut first, welcome) = Viewer::back(&link, &secret).await;
+    assert_eq!(welcome["type"], "welcome");
+    first.settle().await;
+    let next = hook(&host.socket, "Bash").await;
+    let id = first.waiting_ask().await;
+    first.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(next).await;
 }
 
 #[tokio::test]
