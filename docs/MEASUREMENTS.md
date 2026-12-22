@@ -36,7 +36,7 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 ## Reload
 
-`bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. Safari and a real iPhone were not tried.
+`bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `64bf87d`. The check last passed over Tailscale at `a1e282a`, and has not been repeated there since the last changes to revoking. Safari and a real iPhone were not tried.
 
 ## Approval and pause
 
