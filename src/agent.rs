@@ -19,6 +19,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::time::timeout;
 
+use crate::auth::DeviceStatus;
 use crate::gate::{Purpose, ToolCall, Vendor, Verdict};
 use crate::host::Host;
 use crate::log::{Action, Outcome};
@@ -124,6 +125,8 @@ async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
 
     let reply = match serde_json::from_str(&line) {
         Err(_) => Reply::Deny { reason: "Wingseat could not understand the request.".into() },
+        // The check that nothing was revoked is the last thing `ask` does before we reply. Once these
+        // bytes are written, the action counts as started.
         Ok(Request::Ask { vendor, hook }) => tokio::select! {
             verdict = ask(host, vendor, hook) => verdict.into(),
             _ = hung_up(&mut reader) => return Ok(()),
@@ -162,26 +165,35 @@ async fn ask(host: &Host, vendor: Vendor, hook: HookInput) -> Verdict {
     if waiting.is_some() && host.log.write(Outcome::Asked, &action, None, None).is_err() {
         return NOT_LOGGED;
     }
-    let verdict = match (rx.await, id) {
-        (Ok(Verdict::Allow), Some(id)) => host.gate(|gate| gate.deliver(id)),
-        (Ok(Verdict::Allow), None) | (Err(_), _) => Verdict::Deny("Wingseat dropped the request."),
-        (Ok(verdict), _) => verdict,
-    };
+    let verdict = rx.await.unwrap_or(DROPPED);
     if let Some(waiting) = &mut waiting {
         waiting.is_answered = true;
     }
-    let (outcome, reason) = match verdict {
-        Verdict::Pass => return verdict,
-        Verdict::Allow => (Outcome::Allowed, None),
-        Verdict::Deny(reason) => (Outcome::Denied, Some(reason)),
-    };
     let device = host.watching().filter(|_| verdict.is_the_humans());
-    match host.log.write(outcome, &action, reason, device) {
-        Ok(()) => verdict,
-        Err(_) => NOT_LOGGED,
+    if log(host, &action, verdict, device).is_err() {
+        return NOT_LOGGED;
+    }
+    if verdict != Verdict::Allow {
+        return verdict;
+    }
+    // Writing took time, and the human may have thought better of it.
+    let latest = id.map_or(DROPPED, |id| host.gate(|gate| gate.deliver(id)));
+    if latest != verdict {
+        // It does not run either way, so a log that fails now changes nothing.
+        let _ = log(host, &action, latest, None);
+    }
+    latest
+}
+
+fn log(host: &Host, action: &Action, verdict: Verdict, device: Option<DeviceStatus>) -> Result<()> {
+    match verdict {
+        Verdict::Pass => Ok(()),
+        Verdict::Allow => host.log.write(Outcome::Allowed, action, None, device),
+        Verdict::Deny(reason) => host.log.write(Outcome::Denied, action, Some(reason), device),
     }
 }
 
+const DROPPED: Verdict = Verdict::Deny("Wingseat dropped the request.");
 /// Nothing runs without a trace.
 const NOT_LOGGED: Verdict = Verdict::Deny("Wingseat could not write its action log.");
 
@@ -211,4 +223,41 @@ async fn send(writer: &mut (impl AsyncWriteExt + Unpin), reply: &Reply) -> Resul
     let mut line = serde_json::to_vec(reply)?;
     line.push(b'\n');
     Ok(writer.write_all(&line).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::log::Log;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_allow_that_is_revoked_while_it_is_logged_does_not_run() {
+        let path = std::env::temp_dir().join(format!("wingseat-revoked-{}", std::process::id()));
+        let host = Arc::new(Host::for_test(Log::open(&path).unwrap()));
+        fs::remove_file(&path).unwrap();
+        host.gate(|gate| gate.viewer_paired());
+        let hook = HookInput {
+            hook_event_name: "PreToolUse".into(),
+            tool_name: "Bash".into(),
+            tool_input: serde_json::json!({ "command": "ls" }),
+            cwd: "/".into(),
+            tool_target_is_remote: false,
+        };
+        let asking = tokio::spawn({
+            let host = host.clone();
+            async move { ask(&host, Vendor::Claude, hook).await }
+        });
+        while host.log.recent().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let held = host.log.hold();
+        host.gate(|gate| gate.decide(1, true, Instant::now()));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!asking.is_finished(), "it is writing to the log");
+        host.gate(|gate| gate.take_over(Instant::now()));
+        drop(held);
+        assert!(matches!(asking.await.unwrap(), Verdict::Deny(_)));
+        let outcomes: Vec<_> = host.log.recent().iter().map(|entry| entry.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Denied, Outcome::Allowed, Outcome::Asked]);
+    }
 }

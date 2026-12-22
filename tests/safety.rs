@@ -254,7 +254,8 @@ async fn every_question_and_its_outcome_are_logged_with_the_device_that_decided(
     assert_eq!(outcomes, ["denied", "asked", "allowed", "asked", "withdrawn"]);
     assert_eq!(lines[2]["device"]["id"], 1);
     assert!(lines[0]["device"].is_null(), "nobody decided that");
-    assert_eq!(lines[2]["summary"], "rm important.txt");
+    let summary = lines[2]["summary"].as_str().unwrap();
+    assert!(summary.starts_with("rm, sha256 ") && !summary.contains("important"), "{summary}");
 
     viewer.send(json!({ "type": "session" })).await;
     let mut shown = viewer.until("session").await["actions"].as_array().unwrap().clone();

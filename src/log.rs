@@ -13,6 +13,7 @@ use std::time::SystemTime;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::auth::DeviceStatus;
 use crate::gate::{ToolCall, Vendor};
@@ -20,7 +21,6 @@ use crate::gate::{ToolCall, Vendor};
 /// What the page can show.
 const REMEMBERED: usize = 100;
 const MAX_SUMMARY: usize = 200;
-const HIDDEN: &str = "[hidden]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -37,7 +37,7 @@ pub enum Outcome {
 pub struct Entry {
     /// Milliseconds since 1970.
     at: u64,
-    outcome: Outcome,
+    pub outcome: Outcome,
     #[serde(flatten)]
     action: Action,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -104,11 +104,19 @@ impl Log {
         let entry = Entry { at, outcome, action: action.clone(), reason, device };
         let mut line = serde_json::to_vec(&entry)?;
         line.push(b'\n');
+        // One write per line, so that lines from two hosts cannot mix.
+        self.file.lock().unwrap().write_all(&line)?;
+        // Only now, because the page must not show what the file does not have.
         let mut recent = self.recent.lock().unwrap();
         recent.truncate(REMEMBERED - 1);
         recent.push_front(entry);
-        // One write per line, so that lines from two hosts cannot mix.
-        Ok(self.file.lock().unwrap().write_all(&line)?)
+        Ok(())
+    }
+
+    /// Makes every write wait until the guard is dropped.
+    #[cfg(test)]
+    pub fn hold(&self) -> std::sync::MutexGuard<'_, File> {
+        self.file.lock().unwrap()
     }
 
     /// Newest first.
@@ -117,12 +125,12 @@ impl Log {
     }
 }
 
-/// Enough to recognise the call later. File contents and unknown arguments stay out of the log, and
-/// what looks like a secret in a command is hidden.
+/// Enough to recognise the call later. Commands, file contents and unknown arguments stay out,
+/// because any of them can hold a secret and nothing tells reliably which part that would be.
 fn summary(call: &ToolCall) -> String {
     let text = |name: &str| call.input.get(name).and_then(|value| value.as_str());
     match call.tool.as_str() {
-        "Bash" => text("command").map(hide_secrets),
+        "Bash" => text("command").map(fingerprint),
         "apply_patch" => text("command").map(|patch| {
             let files = patch.lines().filter(|line| line.starts_with("*** ") && line.contains(" File: "));
             files.map(|line| line.trim_start_matches("*** ")).collect::<Vec<_>>().join(", ")
@@ -135,77 +143,16 @@ fn summary(call: &ToolCall) -> String {
     })
 }
 
-/// Hides values that follow a telling name, credentials in URLs, and long random-looking strings.
-/// A guess: a short password without a telling name in front of it stays visible.
-fn hide_secrets(command: &str) -> String {
-    let mut shown = String::new();
-    let mut is_next_secret = false;
-    // Quotes, spaces and shell punctuation separate words and are kept.
-    let is_separator = |c: char| c.is_whitespace() || "'\"`;|&()<>{},$".contains(c);
-    for piece in command.split_inclusive(is_separator) {
-        let word = piece.trim_end_matches(is_separator);
-        let after = &piece[word.len()..];
-        // A colon or equals sign on its own belongs to the name before it, as in JSON.
-        if word.is_empty() || [":", "="].contains(&word) {
-            shown.push_str(piece);
-            continue;
-        }
-        let was_named = std::mem::take(&mut is_next_secret);
-        match word.split_once('=') {
-            Some((name, value)) if names_a_secret(name) => {
-                shown.push_str(&format!("{name}={}", if value.is_empty() { "" } else { HIDDEN }));
-                is_next_secret = value.is_empty();
-            }
-            _ if names_a_secret(word) => {
-                shown.push_str(word);
-                is_next_secret = true;
-            }
-            _ if was_named => shown.push_str(HIDDEN),
-            _ => shown.push_str(&hide_inside(word)),
-        }
-        shown.push_str(after);
-    }
-    shown
-}
-
-fn names_a_secret(word: &str) -> bool {
-    const HINTS: [&str; 10] = [
-        "password",
-        "passwd",
-        "passphrase",
-        "secret",
-        "token",
-        "apikey",
-        "accesskey",
-        "privatekey",
-        "credential",
-        "authorization",
-    ];
-    // A file called secrets.txt is not a secret, and hiding what follows it would not help.
-    if word.contains(['.', '/']) {
-        return false;
-    }
-    let name: String = word.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
-    HINTS.iter().any(|hint| name.contains(hint))
-        || ["bearer", "basic", "user", "u", "pass", "pwd"].contains(&name.as_str())
-            && (word.starts_with(['-', 'B', 'b']) || word.ends_with(':') || word == word.to_uppercase())
-}
-
-fn hide_inside(word: &str) -> String {
-    if let Some((scheme, rest)) = word.split_once("://")
-        && let Some((_, host)) = rest.split_once('@')
-    {
-        return format!("{scheme}://{HIDDEN}@{host}");
-    }
-    let is_part = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
-    word.split_inclusive(|c| !is_part(c))
-        .map(|piece| {
-            let part = piece.trim_end_matches(|c| !is_part(c));
-            let has = |kind: fn(&char) -> bool| part.chars().any(|c| kind(&c));
-            let is_random = part.len() >= 20 && has(char::is_ascii_digit) && has(char::is_ascii_alphabetic);
-            if is_random { piece.replace(part, HIDDEN) } else { piece.into() }
-        })
-        .collect()
+/// The program's name, and the start of what `printf %s COMMAND | shasum -a 256` prints. The hash
+/// finds the command again in the agent's own history.
+fn fingerprint(command: &str) -> String {
+    let first = command.split_whitespace().next().unwrap_or_default();
+    let name = first.rsplit('/').next().unwrap_or_default();
+    let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "._-".contains(c);
+    // `TOKEN=x deploy` and the like do not start with a name.
+    let name = if (1..=20).contains(&name.len()) && name.chars().all(is_plain) { name } else { "a command" };
+    let hash = Sha256::digest(command);
+    format!("{name}, sha256 {}", hash[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
 }
 
 #[cfg(test)]
@@ -219,22 +166,28 @@ mod tests {
     }
 
     #[test]
-    fn commands_are_logged_without_what_looks_like_a_secret() {
-        for (command, logged) in [
-            ("rm -rf ./build && git commit -m 'two words'", "rm -rf ./build && git commit -m 'two words'"),
-            ("API_TOKEN=abc deploy --force", "API_TOKEN=[hidden] deploy --force"),
-            ("export PGPASSWORD='a b'", "export PGPASSWORD='[hidden] b'"),
-            ("login --password hunter2 now", "login --password [hidden] now"),
-            ("curl -H 'Authorization: Bearer abc' x.org", "curl -H 'Authorization: Bearer [hidden]' x.org"),
-            ("curl -H 'X-Api-Key: abc' x.org", "curl -H 'X-Api-Key: [hidden]' x.org"),
-            ("curl -u me:pw https://x.org", "curl -u [hidden] https://x.org"),
-            (r#"curl -d '{"password": "pw"}' x.org"#, r#"curl -d '{"password": "[hidden]"}' x.org"#),
-            ("git clone https://me:pw@x.org/r", "git clone https://[hidden]@x.org/r"),
-            ("echo sk-ant-api03-AbCdEfGhIjKlMnOp > k", "echo [hidden] > k"),
-            ("cat secrets.txt notes.txt", "cat secrets.txt notes.txt"),
+    fn of_a_command_only_the_program_and_a_hash_are_logged() {
+        assert_eq!(fingerprint("ls"), "ls, sha256 c7b68ac37f364473");
+        for (command, name) in [
+            ("/bin/rm -rf ./build", "rm"),
+            ("TOKEN='synthetic second-word' echo fixture", "a command"),
+            ("\"$SECRET\" x", "a command"),
+            ("a1b2c3d4e5f6a7b8c9d0e1f2 x", "a command"),
+            ("", "a command"),
         ] {
-            assert_eq!(hide_secrets(command), logged);
+            let logged = fingerprint(command);
+            assert_eq!(logged.split(", sha256 ").next(), Some(name), "{command}");
+            assert_eq!(logged.len(), name.len() + ", sha256 ".len() + 16);
         }
+        assert_ne!(fingerprint("rm a"), fingerprint("rm b"));
+    }
+
+    #[test]
+    fn what_could_not_be_written_is_not_shown() {
+        let file = File::open(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+        let log = Log { file: Mutex::new(file), recent: Mutex::default() };
+        assert!(log.write(Outcome::Allowed, &Action::of(&call("Bash", json!({}))), None, None).is_err());
+        assert!(log.recent().is_empty());
     }
 
     #[test]
@@ -248,7 +201,7 @@ mod tests {
             "Update File: a.rs, Delete File: b.rs"
         );
         assert_eq!(logged("Bash", Value::Null), "arguments: ");
-        let long = Action::of(&call("Bash", json!({ "command": "é".repeat(999) })));
+        let long = Action::of(&call("Write", json!({ "file_path": "é".repeat(999) })));
         assert_eq!(long.summary, format!("{}…", "é".repeat(MAX_SUMMARY)));
     }
 

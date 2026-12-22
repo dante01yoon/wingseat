@@ -46,7 +46,7 @@ pub enum Purpose {
 const MAX_ASKS: usize = 32;
 const MAX_WAITING_BYTES: usize = 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verdict {
     /// A human allowed this one call.
     Allow,
@@ -287,7 +287,7 @@ impl Gate {
     fn end(&mut self, next: State, verdict: Verdict) {
         if let State::Watched { asks, .. } = std::mem::replace(&mut self.state, next) {
             for ask in asks.into_values() {
-                ask.answer(verdict.clone());
+                ask.answer(verdict);
             }
         }
     }
