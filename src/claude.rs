@@ -5,7 +5,8 @@
 //! has no way to list its hooks. We therefore load no settings, plugins, skills or agents from
 //! files, which are the places another hook could come from.
 
-use std::path::{Path, PathBuf};
+use std::ffi::OsString;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -46,11 +47,13 @@ pub async fn command(wingseat: &Path, socket: &Path, args: Vec<String>) -> Resul
     check_hooks_run().await?;
     let mut claude = Command::new("claude");
     claude
-        // `--add-dir` takes every argument up to the next flag, so it cannot come last.
+        // Brings back the project's CLAUDE.md, which comes with the settings sources we switch off.
+        // It takes every argument up to the next flag, so it cannot come last.
         .arg("--add-dir")
-        .args(instruction_directories()?)
+        .arg(std::env::current_dir()?)
         .env("CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD", "1")
         .args(with_settings(&settings(wingseat, socket)))
+        .args(personal_instructions(&args).into_iter().flatten())
         .args(args)
         .env_remove("CLAUDE_CODE_SIMPLE")
         .env_remove("CLAUDE_CODE_SAFE_MODE");
@@ -92,12 +95,13 @@ fn with_settings(settings: &Value) -> [String; 4] {
     ["--settings".into(), settings.to_string(), "--setting-sources".into(), String::new()]
 }
 
-/// Where CLAUDE.md is read from, now that settings sources no longer bring it in.
-fn instruction_directories() -> Result<Vec<PathBuf>> {
-    let mine = std::env::var_os("HOME").map(|home| Path::new(&home).join(".claude"));
-    let mut directories = vec![std::env::current_dir()?];
-    directories.extend(mine.filter(|directory| directory.join("CLAUDE.md").exists()));
-    Ok(directories)
+/// Your own CLAUDE.md as text, unless `args` already add some. Adding ~/.claude as a directory would
+/// also bring it in, but it lets the agent work in there, and Claude Code asks about it every time.
+fn personal_instructions(args: &[String]) -> Option<[OsString; 2]> {
+    const FLAG: &str = "--append-system-prompt-file";
+    let file = Path::new(&std::env::var_os("HOME")?).join(".claude/CLAUDE.md");
+    let is_taken = uses_flag(args, FLAG) || uses_flag(args, "--append-system-prompt");
+    (!is_taken && file.is_file()).then(|| [FLAG.into(), file.into()])
 }
 
 fn settings(wingseat: &Path, socket: &Path) -> Value {
