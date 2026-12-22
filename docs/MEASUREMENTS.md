@@ -1,0 +1,54 @@
+# Measurements
+
+Taken on 2026-12-22 on a Mac Studio (M4 Max, macOS 26.5) with a 1920x1080, 100 Hz display that is not Retina. Release build, Chrome 159, video at 1920x1080 with a 60 fps cap. Reproduce them with `bench/latency.mjs`.
+
+## Capture to display
+
+| Viewer | Source | Frames | Shown fps | p50 | p95 | Max | Clock error |
+|---|---|---|---|---|---|---|---|
+| Same Mac, Chrome window at 100 Hz | real screen | 829 | 55.3 | **31.3 ms** | 41.2 ms | 47.9 ms | ±0.05 ms |
+| Same Mac, Chrome window at 100 Hz | test pattern | 818 | 54.5 | 37.6 ms | 44.5 ms | 50.1 ms | ±0.1 ms |
+| MacBook Air on the LAN, headless | test pattern | 397 | 26.5 | **38.9 ms** | 87.9 ms | 138 ms | ±2.6 ms |
+| MacBook Air over Tailscale, headless | test pattern | 374 | 24.9 | 29.5 ms | 95.8 ms | 114.3 ms | ±3.7 ms |
+
+Each row is one 15 second run after a 3 second warm-up. They do not show how much runs differ.
+
+**The Air rows are weaker evidence.** We ran headless Chrome to leave the person using the Air alone. It drew at only 26 to 33 Hz and dropped more than half of the frames, which probably explains the high p95. A visible window and a real iPhone are still to be measured.
+
+### Method
+
+1. The host stamps each frame with its capture time and sends that as the RTP timestamp.
+2. The page reads the timestamp back with `requestVideoFrameCallback` and compares it with `expectedDisplayTime`.
+3. The page estimates the offset between the two clocks from the fastest WebSocket round trip. Half of that round trip is the largest possible error.
+
+As a check, the test pattern draws its capture time into the picture. In the spike, reading it back from the pixels agreed with the RTP timestamp to about 0.02 ms.
+
+ScreenCaptureKit stamps a frame with the time the Mac's own display will show it, a median of 5 ms after we already have the frame. Counting from there would hide those milliseconds. The host uses whichever is earlier, that stamp or the arrival.
+
+### Not included
+
+- Time from an app drawing to ScreenCaptureKit delivering the frame.
+- Time from the browser's expected display time to light leaving the panel.
+- Input latency, from a click in the browser to its effect on the Mac.
+
+## Cost
+
+| Source | Received bitrate | Host CPU, of one core |
+|---|---|---|
+| Real screen, mostly still, one small animation | 3.4 Mbit/s | 5.1 % |
+| Test pattern | 0.18 Mbit/s | 11.1 %, including drawing the pattern |
+
+The CPU figure covers the host process only. ScreenCaptureKit and VideoToolbox also work in system processes that it leaves out. We did not measure full-screen video or fast scrolling.
+
+## Text on an iPhone
+
+We rendered the page at iPhone size (393x852 points, 3x) in desktop Chrome and looked at the test pattern.
+
+| Text on the Mac | Size in portrait | Size in landscape |
+|---|---|---|
+| 11 px | 2.3 pt | 3.4 pt |
+| 13 px | 2.7 pt | 4.0 pt |
+| 16 px | 3.3 pt | 4.9 pt |
+| 26 px | 5.3 pt | 8.0 pt |
+
+The encoder is not the limit. Every size down to 11 px, Hangul included, came through without visible artefacts. The physical size is the limit. With the whole 1080p screen in view, editor text is too small to read comfortably, so you have to pinch to zoom. The approval card is separate from the video and uses 13 pt text.
