@@ -1,0 +1,146 @@
+// Capture-to-display latency, bitrate and host CPU, through the real page in Chrome.
+//
+//   cargo build --release && npm --prefix bench install
+//   node bench/latency.mjs [--screen] [--headless] [--seconds 20] [--shot file.png]
+//
+// --screen captures the real display instead of the test pattern. A small animated window is opened
+// so there is something to capture; nothing captured is saved. --shot is for the test pattern only.
+// --link URL measures against a host that is already running, for example on another machine.
+
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+import puppeteer from "puppeteer-core";
+import { percentile } from "../web/pure.js";
+
+const { values: args } = parseArgs({
+  options: {
+    screen: { type: "boolean", default: false },
+    headless: { type: "boolean", default: false },
+    seconds: { type: "string", default: "20" },
+    shot: { type: "string" },
+    link: { type: "string" },
+    chrome: { type: "string", default: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" },
+  },
+});
+if (args.shot && (args.screen || args.link)) throw new Error("--shot would save a real screen");
+
+const WARM_UP_MS = 3000;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** @returns {Promise<{link: string, pid?: number, stop(): void}>} */
+async function startHost() {
+  if (args.link) return { link: args.link, stop() {} };
+  const socket = join(tmpdir(), `wingseat-bench-${process.pid}`, "agent.sock");
+  const binary = new URL("../target/release/wingseat", import.meta.url).pathname;
+  const source = args.screen ? [] : ["--test-pattern"];
+  const options = ["host", "--socket", socket, "--listen", "127.0.0.1:0", ...source];
+  const child = spawn(decodeURI(binary), options, { stdio: ["ignore", "pipe", "inherit"] });
+  for await (const line of createInterface({ input: child.stdout })) {
+    return { link: line.slice(line.indexOf("http://")), pid: child.pid, stop: () => child.kill() };
+  }
+  throw new Error("the host did not start");
+}
+
+/** CPU seconds used so far, from ps's [[dd-]hh:]mm:ss.cc. */
+const cpuSeconds = (pid) =>
+  execFileSync("ps", ["-o", "time=", "-p", pid], { encoding: "utf8" })
+    .trim()
+    .split(/[-:]/)
+    .reduce((total, part) => total * 60 + Number(part), 0);
+
+const host = await startHost();
+const browser = await puppeteer.launch({
+  executablePath: args.chrome,
+  headless: args.headless,
+  defaultViewport: args.headless ? { width: 1280, height: 720 } : null,
+  args: ["--window-size=960,620", "--window-position=0,60", "--disable-backgrounding-occluded-windows"],
+});
+try {
+  const page = await browser.newPage();
+  // The page keeps its peer connection to itself, so catch it on the way in to read the bitrate.
+  await page.evaluateOnNewDocument(() => {
+    window.RTCPeerConnection = class extends RTCPeerConnection {
+      constructor(...options) {
+        super(...options);
+        window.peer = this;
+      }
+    };
+  });
+  if (args.screen) {
+    // Something that changes on every frame, or ScreenCaptureKit has nothing to deliver.
+    await page.evaluateOnNewDocument(() => {
+      addEventListener("DOMContentLoaded", () => {
+        const dot = document.createElement("canvas");
+        Object.assign(dot, { width: 60, height: 20 });
+        dot.style = "position:fixed;left:0;bottom:0;z-index:9";
+        document.body.append(dot);
+        const context = dot.getContext("2d");
+        const paint = (now) => {
+          context.fillStyle = `hsl(${now % 360} 80% 50%)`;
+          context.fillRect(0, 0, 60, 20);
+          requestAnimationFrame(paint);
+        };
+        requestAnimationFrame(paint);
+      });
+    });
+  }
+  page.on("pageerror", (error) => console.error("page error:", error.message));
+  await page.goto(host.link);
+  await page.waitForFunction(() => document.getElementById("latency").textContent, { timeout: 15_000 });
+  await sleep(WARM_UP_MS);
+
+  const cpuBefore = host.pid && cpuSeconds(host.pid);
+  const result = await page.evaluate(async (ms) => {
+    const video = document.getElementById("screen");
+    const frames = [];
+    let clockErrorMs;
+    const collect = ({ detail }) => {
+      frames.push(detail.ageMs);
+      clockErrorMs = detail.clockErrorMs;
+    };
+    const { videoWidth, videoHeight } = video;
+    const receivedBytes = async () =>
+      [...(await window.peer.getStats()).values()].find((stat) => stat.type === "inbound-rtp").bytesReceived;
+    const bytesBefore = await receivedBytes();
+    const before = video.getVideoPlaybackQuality();
+    video.addEventListener("frameshown", collect);
+    await new Promise((resolve) => setTimeout(resolve, ms));
+    video.removeEventListener("frameshown", collect);
+    const after = video.getVideoPlaybackQuality();
+    const megabits = (((await receivedBytes()) - bytesBefore) * 8) / 1e6;
+    return {
+      frames, clockErrorMs, megabits, videoWidth, videoHeight,
+      dropped: after.droppedVideoFrames - before.droppedVideoFrames,
+      displayHz: await new Promise((resolve) => {
+        const times = [];
+        const step = (now) => (times.push(now) < 61 ? requestAnimationFrame(step) : resolve(60_000 / (times[60] - times[0])));
+        requestAnimationFrame(step);
+      }),
+    };
+  }, args.seconds * 1000);
+  const cpuAfter = host.pid && cpuSeconds(host.pid);
+
+  const at = (fraction) => Number(percentile(result.frames, fraction).toFixed(1));
+  console.log(
+    JSON.stringify({
+      source: args.link ? "remote" : args.screen ? "screen" : "test pattern",
+      browser: `${await browser.version()}${args.headless ? " headless" : ""}`,
+      resolution: `${result.videoWidth}x${result.videoHeight}`,
+      frames: result.frames.length,
+      fps: Number((result.frames.length / args.seconds).toFixed(1)),
+      viewerRefreshHz: Math.round(result.displayHz),
+      latencyMs: { min: at(0), p50: at(0.5), p95: at(0.95), max: at(1) },
+      clockErrorMs: Number(result.clockErrorMs.toFixed(2)),
+      dropped: result.dropped,
+      megabitsPerSecond: Number((result.megabits / args.seconds).toFixed(2)),
+      hostCpuPercentOfOneCore: host.pid && Number((((cpuAfter - cpuBefore) / args.seconds) * 100).toFixed(1)),
+    }, null, 2),
+  );
+  if (args.shot) await page.screenshot({ path: args.shot });
+} finally {
+  await browser.close();
+  host.stop();
+}
