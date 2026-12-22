@@ -74,7 +74,7 @@ The [threat model](THREAT_MODEL.md#coming-back-without-a-new-link) has the rules
 
 | Way back | Verdict |
 |---|---|
-| Random secret per device, kept only in the host's memory | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
+| Random secret per device, kept only in the memory of the host and the page | **Chosen.** Little code, works over plain HTTP inside Tailscale, and nothing on the Mac for the agent to steal or change |
 | WebAuthn (Face ID) | Stronger: the secret never leaves the phone. But it needs HTTPS or localhost, a list of keys the agent must not edit, and a scan after every short interruption. Still a good idea for the approval itself |
 | HTTPS through `tailscale serve` | The agent can reconfigure it, and would then sit in the middle |
 | A cookie | Goes to every port on the Mac |
@@ -110,5 +110,5 @@ Releases are built for Apple silicon only, because we have no Intel Mac to test 
 - One viewer, the main display, no audio.
 - Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
-- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told and has to reload the page.
+- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and has to connect again with a new link to get the picture back.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.

@@ -125,8 +125,8 @@ async fn handle(stream: UnixStream, host: &Host) -> Result<()> {
 
     let reply = match serde_json::from_str(&line) {
         Err(_) => Reply::Deny { reason: "Wingseat could not understand the request.".into() },
-        // The check that nothing was revoked is the last thing `ask` does before we reply. Once these
-        // bytes are written, the action counts as started.
+        // `ask` ends with the gate's final check. From then on the action counts as started: a Stop
+        // that comes between that check and our reply is too late.
         Ok(Request::Ask { vendor, hook }) => tokio::select! {
             verdict = ask(host, vendor, hook) => verdict.into(),
             _ = hung_up(&mut reader) => return Ok(()),

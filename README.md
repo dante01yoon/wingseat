@@ -23,7 +23,7 @@ You need macOS 14 or later, Rust 1.91 or later, and Claude Code 2.1.332 or Codex
    target/release/wingseat host --control   # the viewer may take the mouse and keyboard
    ```
 
-3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead. The page then also survives a reload:
+3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead:
 
    ```sh
    target/release/wingseat host --listen 100.x.y.z:7878
@@ -49,12 +49,12 @@ While it runs:
 
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
-- **Stop session** kills the agent and the command it is running, then ends the host.
-- **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only the program and a hash.
+- **Stop session** kills the agent and the command it is running, then ends the host. If you suspended the agent with Ctrl-Z, it ends when you bring it back with `fg`.
+- **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only a plain program name and a hash.
 
 On a phone with control: tap to click, swipe to scroll, hold and move to drag, hold and let go to right-click, pinch to zoom, and **Keyboard** to type.
 
-If the connection drops, the page comes back by itself. Requests that were waiting stay denied. On a LAN address, after a reload on this Mac, or if the `tailscale` command is missing, open the new link that the host prints. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
+If the connection drops, the page comes back by itself. Requests that were waiting stay denied. After a reload, on a LAN address, or if the `tailscale` command is missing, open the new link that the host prints. A phone may reload a page that was long in the background. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
 ## Test it
 

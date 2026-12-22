@@ -85,9 +85,13 @@ async function loadsProjectHook(directory) {
   }
 }
 
+let played = 0;
+let passed = 0;
+
 async function scenario(vendorName, name, prompt, viewport, act, { rewrite, codex } = {}) {
   if (positionals.length && !positionals.includes(vendorName)) return;
   if (args.only && args.only !== name) return;
+  played++;
   const vendor = VENDORS[vendorName];
   const directory = realpathSync(mkdtempSync(join(tmpdir(), "wingseat-demo-")));
   const victim = join(directory, "victim.txt");
@@ -142,6 +146,7 @@ async function scenario(vendorName, name, prompt, viewport, act, { rewrite, code
       return cards.join("\n---\n");
     };
     await act({ page, press, answerAll, directory, victim, host, exited });
+    passed++;
     console.log(`ok  ${vendorName} ${name}`);
   } catch (error) {
     process.exitCode = 1;
@@ -261,3 +266,4 @@ await Promise.all([
     assert.match(output, /this Codex ignores onFailure/);
   }, { codex: `for policy in block continue; do field=",onFailure=\\"$policy\\""; set -- "\${@//$field/}"; done` }),
 ]);
+console.log(`${passed} of ${played} scenarios passed`);
