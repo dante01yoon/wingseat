@@ -77,6 +77,38 @@ One message from the page can hold 64 KB. Typing that much took 0.21 seconds as 
 
 The CPU figure covers the host process only. ScreenCaptureKit and VideoToolbox also work in system processes that it leaves out. We did not measure full-screen video or fast scrolling.
 
+## Picture on a phone
+
+`bench/phone.mjs` gives the page the size that Safari leaves it on a 393x852 iPhone, going by the iOS 26.5 Simulator. This is how much of the phone's screen shows the Mac while you have control. "Before" is commit `2da2510` at the same sizes.
+
+| Phone | Before | Now |
+|---|---|---|
+| Upright | 25.9 % | **68.8 %** |
+| Upright, keyboard open | 17.8 % | **39.6 %** |
+| On its side | 15.8 % | **57.2 %** |
+| On its side, keyboard open | 0 % | 15.4 % |
+
+The height in the last row, 75 px, is an estimate. With a tab bar, the simulator left only 32.
+
+More picture also means less of the Mac at a time: it now starts filled instead of whole. Pinch out to see all of it.
+
+## Hangul on iOS
+
+We tapped the keys of the Korean on-screen keyboard in Safari in the iOS 26.5 Simulator and recorded the page's events. 하나 arrived like this, without any composition event:
+
+| Key | Events | Field |
+|---|---|---|
+| ㅎ | insert ㅎ | ㅎ |
+| ㅏ | delete, insert 하 | 하 |
+| ㄴ | delete, insert 한 | 한 |
+| ㅏ | delete, insert 하나 | 하나 |
+
+Delete inside a syllable takes the last letter off in the same way. A paste is one event with the whole text. [WebKit bug 274700](https://bugs.webkit.org/show_bug.cgi?id=274700) reports the missing composition events too. If the page empties its field, the keyboard still remembers the open syllable, and the next letter deletes a character that is not part of it.
+
+Safari also sends mouse events after a tap whose `pointerdown` was cancelled, which Chrome does not. The page at `2da2510` clicked twice for every tap because of that. It now cancels `touchstart`, and the simulator shows one click.
+
+`web/typing.test.js` replays the recorded events. Not seen on iOS: emoji, dictation, and autocorrect in English.
+
 ## Text on an iPhone
 
 We rendered the page at iPhone size (393x852 points, 3x) in desktop Chrome and looked at the test pattern.
@@ -88,4 +120,4 @@ We rendered the page at iPhone size (393x852 points, 3x) in desktop Chrome and l
 | 16 px | 3.3 pt | 4.9 pt |
 | 26 px | 5.3 pt | 8.0 pt |
 
-The encoder is not the limit. Every size down to 11 px, Hangul included, came through without visible artefacts. The physical size is the limit. With the whole 1080p screen in view, editor text is too small to read comfortably, so you have to pinch to zoom. The approval card is separate from the video and uses 13 pt text.
+The encoder is not the limit. Every size down to 11 px, Hangul included, came through without visible artefacts. The physical size is the limit. With the whole 1080p screen in view, editor text is too small to read comfortably, so the page starts zoomed in once you have control. The approval card is separate from the video and uses 13 pt text.

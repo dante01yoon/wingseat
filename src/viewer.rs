@@ -230,6 +230,8 @@ pub async fn serve(listener: TcpListener, host: Arc<Host>, on_link: OnLink) -> R
         .route("/video.js", get(|| asset("text/javascript", include_str!("../web/video.js"))))
         .route("/input.js", get(|| asset("text/javascript", include_str!("../web/input.js"))))
         .route("/touch.js", get(|| asset("text/javascript", include_str!("../web/touch.js"))))
+        .route("/typing.js", get(|| asset("text/javascript", include_str!("../web/typing.js"))))
+        .route("/view.js", get(|| asset("text/javascript", include_str!("../web/view.js"))))
         .route("/cards.js", get(|| asset("text/javascript", include_str!("../web/cards.js"))))
         .route("/connection.js", get(|| asset("text/javascript", include_str!("../web/connection.js"))))
         .route("/ws", get(open_socket))

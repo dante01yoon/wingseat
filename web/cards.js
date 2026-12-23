@@ -24,6 +24,7 @@ export class Card {
   #allow;
   #unread;
   #isArmed = false;
+  #arming;
   #isHeld = false;
   /** Set between the first tap and the second. */
   #confirm = null;
@@ -48,17 +49,24 @@ export class Card {
     this.#allow.onclick = () => (this.#confirm ? decide(true) : this.#askAgain());
     this.#unread = new Set([part(".text"), part(".details")]);
     for (const box of this.#unread) box.onscroll = () => this.#look();
-    setTimeout(() => {
+    this.settle();
+  }
+
+  /** The card has just appeared or moved. A tap that was on its way must not hit Allow. */
+  settle() {
+    clearTimeout(this.#arming);
+    this.#isArmed = false;
+    this.#arming = setTimeout(() => {
       this.#isArmed = true;
       this.#look();
     }, ARM_MS);
-    this.#draw();
+    this.#forgetTap();
   }
 
   /** @param {boolean} isHeld the human has the turn, so nothing can be allowed */
   update(expires, isHeld) {
     this.#expires = expires;
-    if (isHeld) this.#forgetTap();
+    if (isHeld !== this.#isHeld) this.settle();
     this.#isHeld = isHeld;
     this.#draw();
     this.tick();

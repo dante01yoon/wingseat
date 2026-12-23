@@ -213,6 +213,9 @@ const both = Object.keys(VENDORS).flatMap((vendor, index) => [
       assert.ok(sleeping(4320 + index), "the command is running");
       const started = performance.now();
       await page.click("#stop");
+      // The first click pauses. A second one that comes too soon does not count.
+      await new Promise((r) => setTimeout(r, 500));
+      await page.click("#stop");
       const { output } = await exited;
       console.log(`    ${vendor} gone ${Math.round(performance.now() - started)} ms after Stop`);
       assert.match(output, /stopped from the viewer/);

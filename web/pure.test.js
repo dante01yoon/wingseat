@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Clock, follow, heading, nearestPoint, Patience, percentile, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
+import { centre, Clock, cover, fit, follow, gain, heading, keepInView, nearestPoint, Patience, percentile, project, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
 
 test("hidden and reordering characters become marks that text cannot imitate", () => {
   assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
@@ -60,13 +60,35 @@ test("a silent host is given up on, but a device that slept first listens again"
 
 test("the picture follows the fingers and never leaves a gap", () => {
   const box = { width: 400, height: 200 };
+  const all = { x: 0, y: 0, ...box };
   const [a, b] = [{ x: 150, y: 100 }, { x: 250, y: 100 }];
-  const zoomed = follow(WHOLE, box, [a, b], [{ x: 100, y: 100 }, { x: 300, y: 100 }]);
+  const zoomed = follow(WHOLE, box, all, [a, b], [{ x: 100, y: 100 }, { x: 300, y: 100 }]);
   assert.deepEqual(zoomed, { scale: 2, x: -200, y: -100 });
-  assert.deepEqual(follow(zoomed, box, [a], [{ x: 170, y: 90 }]), { scale: 2, x: -180, y: -110 }, "one finger moves it");
-  assert.deepEqual(follow(zoomed, box, [a], [{ x: 9999, y: 9999 }]), { scale: 2, x: 0, y: 0 }, "up to the edge");
-  assert.deepEqual(follow(zoomed, box, [a, b], [a, a]), WHOLE, "never smaller than the page");
-  assert.equal(follow(WHOLE, box, [a, a], [a, b]).scale, 8);
+  assert.deepEqual(follow(zoomed, box, all, [a], [{ x: 170, y: 90 }]), { scale: 2, x: -180, y: -110 }, "one finger moves it");
+  assert.deepEqual(follow(zoomed, box, all, [a], [{ x: 9999, y: 9999 }]), { scale: 2, x: 0, y: 0 }, "up to the edge");
+  assert.equal(follow(zoomed, box, all, [a, b], [a, a]).scale, 1, "never smaller than the page");
+  assert.equal(follow(WHOLE, box, all, [a, a], [a, b]).scale, 8);
+});
+
+test("on a tall phone the picture fills the space, without bars, and keeps a point in view", () => {
+  const box = { width: 393, height: 600 };
+  const picture = fit(box, { width: 1920, height: 1080 });
+  assert.equal(picture.width, 393);
+  const scale = cover(box, picture);
+  assert.ok(Math.abs(scale * picture.height - 600) < 1e-9);
+  for (const at of [[0, 0], [0.5, 0.5], [1, 1]]) {
+    const view = centre(box, picture, scale, at);
+    const [start, end] = [project(view, picture, [0, 0]), project(view, picture, [1, 1])];
+    assert.ok(start.x <= 1e-9 && start.y <= 1e-9 && end.x >= 393 - 1e-9 && end.y >= 600 - 1e-9, `no gap around ${at}`);
+    const moved = project(keepInView(view, box, picture, [0.5, 0.5], 40), picture, [0.5, 0.5]);
+    assert.ok(moved.x >= 40 && moved.x <= 353 && moved.y >= 40 && moved.y <= 560);
+  }
+  assert.deepEqual(keepInView(WHOLE, box, picture, [0, 0], 40), WHOLE, "a picture that fits stays centred");
+});
+
+test("a slow finger moves the pointer less than itself, a fast one more", () => {
+  assert.ok(gain(0) < 1 && gain(0.1) < 1);
+  assert.ok(gain(1) > 2 && gain(100) <= 4);
 });
 
 test("a replaced page suggests a reload only where a reload works", () => {

@@ -21,6 +21,13 @@ const CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
 const WINGSEAT = fileURLToPath(new URL("../target/debug/wingseat", import.meta.url));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** What Safari leaves of a 393x852 iPhone for the page, going by the iOS 26.5 Simulator. The last one is an estimate for a single tab. */
+const PHONE = 393 * 852;
+const UPRIGHT = { width: 393, height: 692 };
+const UPRIGHT_TYPING = { width: 393, height: 391 };
+const SIDEWAYS = { width: 750, height: 292 };
+const SIDEWAYS_TYPING = { width: 750, height: 75 };
+
 const socket = join(tmpdir(), `wingseat-phone-${process.pid}`, "agent.sock");
 const host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern"], {
   stdio: ["ignore", "pipe", "inherit"],
@@ -40,7 +47,7 @@ async function ask(command) {
 
 try {
   const page = await browser.newPage();
-  await page.setViewport({ width: 393, height: 852, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  await page.setViewport({ ...UPRIGHT, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
   page.on("pageerror", (error) => {
     console.error("page error:", error.message);
     process.exitCode = 1;
@@ -65,6 +72,41 @@ try {
   const sent = () => page.evaluate(() => window.sent.splice(0));
   const allow = () => page.$eval(".allow", (button) => ({ text: button.textContent, disabled: button.disabled }));
 
+  /** What of the phone's screen the Mac's picture takes, black bars left out. */
+  const share = (phone) =>
+    page.evaluate((phone) => {
+      const video = document.getElementById("screen");
+      const [stage, box] = [document.getElementById("stage"), video].map((element) => element.getBoundingClientRect());
+      const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
+      const [width, height] = [video.videoWidth * scale, video.videoHeight * scale];
+      const [left, top] = [box.x + (box.width - width) / 2, box.y + (box.height - height) / 2];
+      const along = (from, to, low, high) => Math.max(0, Math.min(to, high) - Math.max(from, low));
+      return (along(left, left + width, stage.left, stage.right) * along(top, top + height, stage.top, stage.bottom)) / phone;
+    }, phone);
+  /** Every button in view is large enough for a finger, on the page, and on no other one. */
+  const checkButtons = async (where) => {
+    const { boxes, page: size } = await page.evaluate(() => ({
+      page: { width: innerWidth, height: innerHeight },
+      boxes: [...document.querySelectorAll("header button, #bar button, article button")].filter((b) => b.checkVisibility()).map((b) => {
+        const { x, y, width, height } = b.getBoundingClientRect();
+        return { name: b.textContent, x, y, width, height, isInStrip: Boolean(b.closest("#keys")) };
+      }),
+    }));
+    assert.ok(boxes.length, where);
+    for (const b of boxes) {
+      assert.ok(b.width >= 44 && b.height >= 44, `${where}: ${b.name} is ${b.width}x${b.height}`);
+      assert.ok(b.isInStrip || (b.x >= 0 && b.x + b.width <= size.width + 0.5), `${where}: ${b.name} is beside the page`);
+    }
+    for (const [i, a] of boxes.entries())
+      for (const b of boxes.slice(i + 1))
+        if (!a.isInStrip && !b.isInStrip)
+          assert.ok(a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y, `${where}: ${a.name} is over ${b.name}`);
+  };
+  const resize = async (width, height) => {
+    await page.setViewport({ width, height, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+    await sleep(200);
+  };
+
   // A long command, whose dangerous part is at the end and partly hidden.
   const command = `${Array.from({ length: 60 }, (_, i) => `echo step ${i + 1}`).join("\n")}\nrm -rf \u202e~/work\u200b`;
   let reply = ask(command);
@@ -77,6 +119,17 @@ try {
   await page.waitForSelector(".allow:not([disabled])");
   const size = await page.$eval(".allow", (button) => button.getBoundingClientRect().height);
   assert.ok(size >= 44, `the button is ${size} px high`);
+
+  await checkButtons("a request");
+  // If the page changes its shape, a tap that is on its way must not hit Allow.
+  await page.tap(".allow");
+  await sleep(700);
+  assert.equal((await allow()).text, "Tap again to allow");
+  await resize(UPRIGHT.width, UPRIGHT.height - 60);
+  assert.equal((await allow()).disabled, true, "just after the page moved");
+  await resize(UPRIGHT.width, UPRIGHT.height);
+  await sleep(700);
+  assert.deepEqual(await allow(), { text: "Allow once", disabled: false }, "the first tap is forgotten");
 
   // One tap, or a double tap, does not allow. A second, separate one does.
   await page.tap(".allow");
@@ -106,66 +159,193 @@ try {
   await page.waitForFunction(() => /^\d+ ms$/.test(document.getElementById("latency").textContent), { timeout: 15_000 });
   console.log("ok  the page comes back by itself, and what was waiting is denied");
 
-  // Gestures. The picture is 393 px wide and letterboxed; its middle is the middle of the stage.
+  // Taking control while something waits: it is on hold and out of the way. Nothing can be allowed.
+  reply = ask("rm d");
+  await page.waitForSelector("article");
   await page.tap("#turn");
   await page.waitForSelector("body.driving");
+  await page.waitForFunction(() => document.getElementById("turn").textContent.includes("(1 waiting)"));
+  assert.equal(await page.$eval("article", (card) => card.checkVisibility()), false);
+  await checkButtons("one waits");
+  await page.tap("#turn");
+  await page.waitForSelector("body:not(.driving) article");
+  assert.equal((await allow()).disabled, true, "just after the card came back");
+  await sleep(700);
+  await page.tap(".deny");
+  assert.equal(await reply, "deny");
+  console.log("ok  a request that waits comes back unarmed");
+
+  // Stop. One tap only pauses.
+  await page.tap("#stop");
+  await page.tap("#stop");
+  await page.waitForSelector("body.human");
+  await sleep(600);
+  assert.equal(await page.$eval("#stop", (button) => button.textContent), "Tap again to end");
+  await sleep(4800);
+  assert.equal(await page.$eval("#stop", (button) => button.textContent), "Stop");
+  assert.equal(host.exitCode, null);
+  console.log("ok  one tap on Stop, or a double tap, only pauses");
+
+  // Gestures.
+  await page.waitForSelector("body.driving");
+  await sleep(200);
+  await checkButtons("upright");
+  const upright = await share(PHONE);
   await shot(page, "driving");
-  const middle = await page.$eval("#stage", (stage) => {
-    const { x, y, width, height } = stage.getBoundingClientRect();
-    return { x: x + width / 2, y: y + height / 2 };
-  });
   const cdp = await page.createCDPSession();
-  /** Each step is where the fingers are, relative to the middle. */
-  const touch = async (steps, holdMs = 0) => {
+  /** Each step is where the fingers are, relative to the middle of the picture's place. */
+  const touch = async (steps, { hold = 0, pace = 16 } = {}) => {
+    const middle = await page.$eval("#stage", (stage) => {
+      const { x, y, width, height } = stage.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    });
     const points = (step) => step.map(([x, y], id) => ({ x: middle.x + x, y: middle.y + y, id }));
     await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points(steps[0]) });
-    await sleep(holdMs);
-    for (const step of steps.slice(1)) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(step) });
+    await sleep(hold);
+    for (const step of steps.slice(1)) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: points(step) });
+      await sleep(pace);
+    }
     await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   };
   const summary = (events) => events.map(({ kind, button, down, clicks }) => [kind, button, down, clicks].filter((x) => x !== undefined).join(" "));
+  const click = (name, clicks) => [`button ${name} true ${clicks}`, `button ${name} false ${clicks}`];
+  const pointer = () => page.evaluate(() => {
+    const [tip, stage] = ["pointer", "stage"].map((id) => document.getElementById(id).getBoundingClientRect());
+    return { x: tip.x + 1 - stage.x, y: tip.y + 1 - stage.y, width: stage.width, height: stage.height };
+  });
 
-  await touch([[[0, 0]]]);
-  await touch([[[0, 0]]]);
+  // The pointer: it moves with the finger, wherever that is, and a tap anywhere clicks at it.
+  await sent();
+  await touch([[[0, 0]], [[-10, 0]], [[-20, 0]], [[-30, 0]]]);
+  const moves = await sent();
+  const there = moves.at(-1).at;
+  assert.ok(moves.every(({ kind }) => kind === "move") && there[0] < 0.5 && Math.abs(there[1] - 0.5) < 0.001);
+  await touch([[[90, 80]]]);
   const taps = await sent();
-  assert.deepEqual(summary(taps), ["button left true 1", "button left false 1", "button left true 2", "button left false 2"]);
-  assert.ok(Math.hypot(taps[0].at[0] - 0.5, taps[0].at[1] - 0.5) < 0.01, "a tap lands where the finger is");
+  assert.deepEqual(summary(taps), click("left", 1));
+  assert.deepEqual(taps[0].at, there, "the click is where the pointer is, not the finger");
+  await sleep(500);
+  await touch([[[0, 0]]]);
+  await touch([[[0, 0]]]);
+  assert.deepEqual(summary(await sent()), [...click("left", 1), ...click("left", 2)]);
+  await sleep(500);
 
-  await touch([[[0, 0]], [[0, -20]], [[0, -40]]]);
-  const scrolls = await sent();
-  assert.ok(scrolls.length && scrolls.every(({ kind, dy }) => kind === "scroll" && dy > 0), "swiping up scrolls down");
+  // A tap that rolls a little still clicks where the pointer was.
+  await touch([[[0, 0]], [[3, 2]]]);
+  const rolled = (await sent()).filter(({ kind }) => kind === "button");
+  assert.deepEqual([rolled.length, rolled[0].at], [2, there]);
+  await sleep(500);
 
-  await touch([[[0, 0]], [[30, 0]], [[60, 0]]], 600);
+  // Tap, then slide: a drag. It ends when the finger lifts.
+  await touch([[[0, 0]]]);
+  await touch([[[0, 0]], [[20, 0]], [[40, 0]]]);
   const drag = summary(await sent());
-  assert.deepEqual([drag[0], drag.at(-1)], ["button left true 1", "button left false 1"]);
+  assert.deepEqual([drag.slice(0, 3), drag.at(-1)], [[...click("left", 1), "button left true 1"], "button left false 1"]);
   assert.ok(drag.includes("move"));
+  await sleep(500);
 
-  await touch([[[0, 0]]], 600);
-  assert.deepEqual(summary(await sent()), ["button right true 1", "button right false 1"]);
+  // It can reach every edge of the Mac, stays in view, and takes the picture along.
+  for (const [dx, dy, x, y] of [[-150, 0, 0, null], [150, 0, 1, null], [0, -150, null, 0], [0, 150, null, 1]]) {
+    for (let i = 0; i < 8; i++) await touch([[[0, 0]], [[dx / 3, dy / 3]], [[(dx * 2) / 3, (dy * 2) / 3]], [[dx, dy]]]);
+    const { at } = (await sent()).at(-1);
+    assert.ok((x === null || at[0] === x) && (y === null || at[1] === y), `the edge at ${[dx, dy]}`);
+    const tip = await pointer();
+    assert.ok(tip.x >= 0 && tip.x <= tip.width && tip.y >= 0 && tip.y <= tip.height, "the pointer is in view");
+  }
 
-  await touch([[[-20, 0], [20, 0]], [[-40, 0], [40, 0]], [[-80, 0], [80, 0]]]);
+  // Two fingers scroll, and it runs out after they let go. A touch stops it, and clicks nothing.
+  await touch([[[-20, 60], [20, 60]], [[-20, 30], [20, 30]], [[-20, 0], [20, 0]], [[-20, -30], [20, -30]]]);
+  assert.ok((await sent()).every(({ kind, dy }) => kind === "scroll" && dy > 0), "swiping up scrolls down");
+  await sleep(100);
+  await touch([[[0, 0]]]);
+  const glide = await sent();
+  assert.ok(glide.length > 1 && glide.every(({ kind, dy }) => kind === "scroll" && dy > 0), "it glides, and the touch is no click");
+  await sleep(200);
+  assert.deepEqual(await sent(), [], "it has stopped");
+
+  await touch([[[-20, 0], [20, 0]]]);
+  assert.deepEqual(summary(await sent()), click("right", 1));
+
+  await touch([[[-20, 0], [20, 0]], [[-30, 0], [30, 0]], [[-40, 0], [40, 0]], [[-60, 0], [60, 0]]]);
   assert.deepEqual(await sent(), [], "zooming touches nothing on the Mac");
-  assert.match(await page.$eval("#screen", (video) => video.style.transform), /scale\(4\)/);
   await shot(page, "zoomed");
-  await sleep(400);
-  await touch([[[40, 0]]]);
-  const [zoomed] = await sent();
-  assert.ok(Math.abs(zoomed.at[0] - (0.5 + 40 / 393 / 4)) < 0.01, "a tap lands right when zoomed in");
-  console.log("ok  tap, double tap, scroll, drag, right click, zoom");
+  console.log("ok  pointer: move, tap, double tap, drag, edges, scroll, right click, zoom");
 
+  // The other way, one tap away.
+  await sleep(400);
+  await page.tap("#direct");
+  const showsAt = ([x, y]) => page.evaluate(([x, y]) => {
+    const [video, stage] = ["screen", "stage"].map((id) => document.getElementById(id));
+    const [box, place] = [video, stage].map((element) => element.getBoundingClientRect());
+    const scale = Math.min(box.width / video.videoWidth, box.height / video.videoHeight);
+    const [width, height] = [video.videoWidth * scale, video.videoHeight * scale];
+    return [box.x + (box.width - width) / 2 + x * width - place.x - place.width / 2, box.y + (box.height - height) / 2 + y * height - place.y - place.height / 2];
+  }, [x, y]);
+  await touch([[[50, 30]]]);
+  const direct = await sent();
+  assert.deepEqual(summary(direct), click("left", 1));
+  const [x, y] = await showsAt(direct[0].at);
+  assert.ok(Math.hypot(x - 50, y - 30) < 1, "a tap lands where the finger is, also when zoomed in");
+  await touch([[[0, 0]], [[0, -20]], [[0, -40]]]);
+  assert.ok((await sent()).every(({ kind, dy }) => kind === "scroll" && dy > 0));
+  await sleep(1500);
+  await sent();
+  await touch([[[0, 0]], [[30, 0]], [[60, 0]]], { hold: 600 });
+  const held = summary(await sent());
+  assert.deepEqual([held[0], held.at(-1)], ["button left true 1", "button left false 1"]);
+  await touch([[[0, 0]]], { hold: 600 });
+  assert.deepEqual(summary(await sent()), click("right", 1));
+  await page.tap("#direct");
+  console.log("ok  touch: tap, scroll, drag, right click");
+
+  // Typing. The phone's keyboard takes the lower half.
   await page.tap("#keyboard");
   assert.equal(await page.evaluate(() => document.activeElement.id), "typing");
+  await resize(UPRIGHT_TYPING.width, UPRIGHT_TYPING.height);
+  await checkButtons("upright, typing");
+  const typing = await share(PHONE);
+  const tip = await pointer();
+  assert.ok(tip.y > 40 && tip.y < tip.height - 40 && tip.x > 20 && tip.x < tip.width - 20, "the place where one types is in view");
   // This is how phone keyboards deliver text: without physical keys.
   await cdp.send("Input.insertText", { text: "안녕 hi" });
+  await sleep(100);
+  await shot(page, "typing");
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Enter");
+  await sleep(100);
   await cdp.send("Input.imeSetComposition", { text: "하", selectionStart: 1, selectionEnd: 1 });
   await cdp.send("Input.imeSetComposition", { text: "한", selectionStart: 1, selectionEnd: 1 });
   await cdp.send("Input.insertText", { text: "한" });
-  await page.tap("[data-key=Tab]");
-  assert.deepEqual((await sent()).filter(({ down }) => down !== false).map(({ text, code }) => text ?? code),
-    ["안녕 hi", "Backspace", "Enter", "한", "Tab"]);
-  console.log("ok  typing, deleting, composing Korean, special keys");
+  await page.tap("[data-key=Escape]");
+  const typed = await sent();
+  assert.deepEqual(typed.filter(({ down }) => down !== false).map(({ text, code }) => text ?? code), ["안녕 hi", "Backspace", "\n", "한", "Escape"]);
+
+  await page.tap("[data-hold=MetaLeft]");
+  await checkButtons("command");
+  await shot(page, "command");
+  await page.tap("[data-key=KeyC]");
+  assert.deepEqual((await sent()).map(({ code, down }) => `${code} ${down}`), ["MetaLeft true", "KeyC true", "KeyC false", "MetaLeft false"]);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "typing", "the keyboard stays open");
+  await page.tap("[data-hold=ShiftLeft]");
+  await touch([[[0, -40]]]);
+  assert.deepEqual((await sent()).map(({ code, button, down }) => `${code ?? button} ${down}`), ["ShiftLeft true", "left true", "left false", "ShiftLeft false"]);
+  console.log("ok  typing, deleting, composing Korean, special keys, copy, a click with Shift");
+
+  await page.$eval("#typing", (field) => field.blur());
+  await resize(SIDEWAYS.width, SIDEWAYS.height);
+  await checkButtons("sideways");
+  const sideways = await share(PHONE);
+  await shot(page, "sideways");
+  await page.tap("#keyboard");
+  await resize(SIDEWAYS_TYPING.width, SIDEWAYS_TYPING.height);
+  const strip = await share(PHONE);
+  await shot(page, "sideways-typing");
+  await page.$eval("#typing", (field) => field.blur());
+  await resize(UPRIGHT.width, UPRIGHT.height);
+  const percent = (value) => `${(value * 100).toFixed(1)} %`;
+  console.log(`    the picture takes ${percent(upright)} of the phone upright, ${percent(typing)} with the keyboard, ${percent(sideways)} sideways, ${percent(strip)} with the keyboard`);
+  assert.ok(typing > 0.37 && upright > 0.6 && sideways > 0.45, "the picture is large");
 
   await page.tap("#turn");
   await says("Watching");
