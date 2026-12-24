@@ -3,6 +3,7 @@
 
 pub mod agent;
 mod auth;
+mod awake;
 mod card;
 mod claude;
 mod codex;
@@ -16,5 +17,6 @@ pub mod launch;
 pub mod log;
 pub mod media;
 mod process;
+pub mod qr;
 mod tailscale;
 mod viewer;

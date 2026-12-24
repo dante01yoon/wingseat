@@ -18,6 +18,7 @@ use objc2_screen_capture_kit::*;
 
 use super::HostTime;
 use super::encoder::Encoder;
+use crate::awake::Awake;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// H.264 tops out near 4096x2304, so 5K and 6K displays are scaled down.
@@ -31,6 +32,8 @@ pub fn main_display_bounds() -> CGRect {
 pub struct Capture {
     stream: Retained<SCStream>,
     _output: Retained<FrameOutput>,
+    /// ScreenCaptureKit sends no frames while the display is off, and the last one would stand still.
+    _awake: Awake,
 }
 
 // SAFETY: SCStream is documented as usable from any thread; we only start and stop it.
@@ -65,7 +68,7 @@ impl Capture {
         });
         unsafe { stream.startCaptureWithCompletionHandler(Some(&started)) };
         match rx.recv_timeout(REPLY_TIMEOUT).context("ScreenCaptureKit did not start")? {
-            None => Ok(Self { stream, _output: output }),
+            None => Ok(Self { stream, _output: output, _awake: Awake::display() }),
             Some(error) => Err(anyhow!("screen capture refused: {error}")),
         }
     }
@@ -174,5 +177,35 @@ impl FrameOutput {
     fn new(encoder: Arc<Encoder>) -> Retained<Self> {
         let this = Self::alloc().set_ivars(encoder);
         unsafe { msg_send![super(this), init] }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// What macOS says this process holds, apart from what other tests hold meanwhile.
+    fn keeps_the_display_on(wanted: bool) -> bool {
+        let owner = format!("pid {}(", std::process::id());
+        (0..50).any(|_| {
+            let output = Command::new("/usr/bin/pmset").args(["-g", "assertions"]).output().unwrap();
+            let is_held = String::from_utf8_lossy(&output.stdout).lines().any(|line| {
+                line.trim_start().starts_with(&owner) && line.contains(" PreventUserIdleDisplaySleep ")
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            is_held == wanted
+        })
+    }
+
+    #[test]
+    #[ignore = "needs Screen Recording and a display that is on"]
+    fn the_display_stays_on_exactly_while_the_screen_is_captured() {
+        let (frames, _received) = tokio::sync::mpsc::channel(1);
+        assert!(keeps_the_display_on(false));
+        let capture = Capture::start(Arc::new(Encoder::new(frames)), None).unwrap();
+        assert!(keeps_the_display_on(true));
+        drop(capture);
+        assert!(keeps_the_display_on(false));
     }
 }
