@@ -14,7 +14,7 @@ function desk(t) {
   const sent = [];
   const modifiers = new Modifiers((event) => sent.push(event), () => {});
   const typing = new Typing(field, spare, modifiers, () => {});
-  const raise = (type) => field.dispatchEvent(new Event(type));
+  const raise = (type, more) => field.dispatchEvent(Object.assign(new Event(type), more));
   return {
     field, typing, modifiers, sent,
     /** In steps, so that a timer set by a timer runs too. */
@@ -188,4 +188,16 @@ test("text that replaces the whole field keeps the space it starts with", (t) =>
   it.insert("!");
   it.wait(100);
   assert.deepEqual(it.keys(), ["!"]);
+});
+
+test("undo after selecting everything types no extra space", (t) => {
+  const it = desk(t);
+  it.insert("abcd");
+  it.wait(100);
+  Object.assign(it.field, { selectionStart: 0, selectionEnd: it.field.value.length });
+  it.raise("beforeinput", { inputType: "historyUndo" });
+  it.field.value = " abc";
+  it.raise("input");
+  it.wait(100);
+  assert.equal(it.mac(), "abc");
 });

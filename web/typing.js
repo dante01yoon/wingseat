@@ -103,8 +103,10 @@ export class Typing {
     this.#spare = spare;
     this.#modifiers = modifiers;
     this.#write("");
-    field.addEventListener("beforeinput", () => {
-      if (field.selectionStart === 0 && field.selectionEnd > 0) this.#isFillerGone = true;
+    field.addEventListener("beforeinput", ({ inputType }) => {
+      // Undo brings the filler back.
+      if (inputType?.startsWith("history")) this.#isFillerGone = false;
+      else if (field.selectionStart === 0 && field.selectionEnd > 0) this.#isFillerGone = true;
     });
     field.addEventListener("compositionstart", () => (this.#isComposing = true));
     field.addEventListener("compositionend", () => {

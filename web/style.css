@@ -117,7 +117,8 @@ article pre.details { max-height: 20dvh; background: none; padding: 0; color: va
 mark { margin: 0 1px; padding: 0 3px; border-radius: 3px; background: var(--danger); color: #fff; font-size: 0.8em; }
 article .size, article .where, article .clock { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 article footer { display: flex; gap: 8px; margin-top: 12px; }
-article footer button { flex: 1; }
+/* The size must not depend on the label, or a new label would count as a move and take back the first tap. */
+article footer button { flex: 1; min-width: 0; padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 button {
   min-height: 44px;

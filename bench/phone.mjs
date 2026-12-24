@@ -190,6 +190,17 @@ try {
   assert.deepEqual(await Promise.all(replies), Array(4).fill("deny"));
   console.log("ok  a card that moved needs both taps again");
 
+  // The labels of Allow differ in length. That must not count as a move.
+  await page.setViewport({ width: 240, height: 500, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  reply = ask("rm narrow");
+  await page.waitForSelector("article");
+  await armFirst();
+  await sleep(700);
+  await page.tap(".allow");
+  assert.equal(await reply, "allow");
+  await page.setViewport({ ...UPRIGHT, deviceScaleFactor: 3, isMobile: true, hasTouch: true });
+  console.log("ok  two taps also allow on a narrow screen");
+
   // The network goes away for longer than the page waits, and comes back.
   reply = ask("rm b");
   await page.waitForSelector("article");
