@@ -35,7 +35,7 @@ objc2-video-toolbox = "0.3"
 
 [dev-dependencies]
 futures-util = "0.3"
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 
 # A half-dead host must not exist: a panic anywhere ends it, and hooks read that as a denial.
 [profile.dev]
