@@ -78,6 +78,10 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
             "--test-pattern" => source = Source::TestPattern,
             "--control" => control = Some(Box::new(permitted(Injector::system)?)),
             #[cfg(debug_assertions)]
+            "--window-only" => {
+                source = Source::WindowOf(args.next().context("--window-only needs a process id")?.parse()?);
+            }
+            #[cfg(debug_assertions)]
             "--control-only" => {
                 let process = args.next().context("--control-only needs a process id")?.parse()?;
                 control = Some(Box::new(permitted(|| Injector::only_to(process))?));

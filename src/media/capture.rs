@@ -1,4 +1,4 @@
-//! ScreenCaptureKit capture of the main display.
+//! ScreenCaptureKit capture of the main display, or of one window for the demo.
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -37,20 +37,16 @@ pub struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    pub fn start(encoder: Arc<Encoder>) -> Result<Self> {
-        let display = main_display()?;
+    /// Of the main display, or only of the window of the process `window_of`.
+    pub fn start(encoder: Arc<Encoder>, window_of: Option<i32>) -> Result<Self> {
+        let filter = filter(window_of)?;
         let queue = DispatchQueue::new("wingseat.capture", None);
         let output = FrameOutput::new(encoder);
         let stream = unsafe {
-            let filter = SCContentFilter::initWithDisplay_excludingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::new(),
-            );
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
-                &configuration(&filter),
+                &configuration(&filter, window_of.is_none()),
                 Some(ProtocolObject::from_ref(&*output)),
             );
             stream
@@ -81,28 +77,48 @@ impl Drop for Capture {
     }
 }
 
-fn main_display() -> Result<Retained<SCDisplay>> {
+fn filter(window_of: Option<i32>) -> Result<Retained<SCContentFilter>> {
     let (tx, rx) = mpsc::channel();
     let reply = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
-        let main = CGMainDisplayID();
-        let display = unsafe { content.as_ref() }
-            .and_then(|c| unsafe { c.displays() }.iter().find(|d| unsafe { d.displayID() } == main));
+        let filter = unsafe { content.as_ref() }.and_then(|content| match window_of {
+            None => main_display(content),
+            Some(process) => window(content, process),
+        });
         let error = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
-        let _ = tx.send(SendDisplay(display.ok_or(error)));
+        let _ = tx.send(SendFilter(filter.ok_or(error)));
     });
     unsafe { SCShareableContent::getShareableContentWithCompletionHandler(&reply) };
-    let SendDisplay(display) = rx.recv_timeout(REPLY_TIMEOUT).context("ScreenCaptureKit did not answer")?;
-    display.map_err(|error| {
-        let error = error.unwrap_or_else(|| "main display not found".into());
+    let SendFilter(filter) = rx.recv_timeout(REPLY_TIMEOUT).context("ScreenCaptureKit did not answer")?;
+    filter.map_err(|error| {
+        let error = error.unwrap_or_else(|| "it was not found".into());
         anyhow!("cannot capture the screen: {error}. Allow it under System Settings > Privacy & Security > Screen Recording")
     })
 }
 
-struct SendDisplay(Result<Retained<SCDisplay>, Option<String>>);
-// SAFETY: SCDisplay is an immutable description of a display.
-unsafe impl Send for SendDisplay {}
+fn main_display(content: &SCShareableContent) -> Option<Retained<SCContentFilter>> {
+    let main = CGMainDisplayID();
+    let display = unsafe { content.displays() }.iter().find(|d| unsafe { d.displayID() } == main)?;
+    Some(unsafe {
+        SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new())
+    })
+}
 
-unsafe fn configuration(filter: &SCContentFilter) -> Retained<SCStreamConfiguration> {
+/// Nothing but this window gets into the picture, wherever it is.
+fn window(content: &SCShareableContent, process: i32) -> Option<Retained<SCContentFilter>> {
+    let is_its = |w: &SCWindow| {
+        unsafe { w.owningApplication() }.is_some_and(|app| unsafe { app.processID() } == process)
+    };
+    // Connects to the window server. The filter for a window ends the process without that.
+    CGMainDisplayID();
+    let window = unsafe { content.windows() }.iter().find(|w| is_its(w))?;
+    Some(unsafe { SCContentFilter::initWithDesktopIndependentWindow(SCContentFilter::alloc(), &window) })
+}
+
+struct SendFilter(Result<Retained<SCContentFilter>, Option<String>>);
+// SAFETY: SCContentFilter is a description of what to capture that nobody changes.
+unsafe impl Send for SendFilter {}
+
+unsafe fn configuration(filter: &SCContentFilter, shows_cursor: bool) -> Retained<SCStreamConfiguration> {
     unsafe {
         let points = filter.contentRect().size;
         let scale = f64::from(filter.pointPixelScale());
@@ -115,7 +131,7 @@ unsafe fn configuration(filter: &SCContentFilter) -> Retained<SCStreamConfigurat
         config.setHeight(even(height));
         config.setMinimumFrameInterval(CMTime::new(1, 60));
         config.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-        config.setShowsCursor(true);
+        config.setShowsCursor(shows_cursor);
         // The encoder keeps the last frame for refreshes, so leave the pool some room.
         config.setQueueDepth(5);
         config

@@ -37,6 +37,9 @@ pub enum Source {
     /// A synthetic 1080p60 picture with a machine-readable timecode. Needs no permission and
     /// contains nothing private, so tests and measurements use it.
     TestPattern,
+    /// The window of one process, for filming the demo. Not in a release build.
+    #[cfg(debug_assertions)]
+    WindowOf(i32),
 }
 
 /// One access unit in Annex B form.
