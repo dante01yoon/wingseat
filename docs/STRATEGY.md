@@ -11,13 +11,14 @@ A developer who leaves Claude Code, Codex or another agent running on a Mac and 
 ## Why it could win
 | Alternative | What it already does | What it leaves open |
 |---|---|---|
-| Claude Dispatch / Remote Control, Codex in ChatGPT | Official phone approval | One vendor's agents each. Live screen plus human takeover not confirmed: check |
+| Claude Code Remote Control, Codex in ChatGPT | Official phone approval | One vendor's agents each. No live screen or takeover found in their docs |
+| Aglit (AGPL core), GOAT 2 (MIT) | Live desktop, approvals and takeover from a phone, several vendors' agents | What an approval covers and what a timeout does: [not found](COMPETITORS.md) |
 | freefall, Opensky, DeskDive | Agent controls the local desktop | No remote use found in README or issues. DeskDive's approval must be clicked on that PC |
 | QuickDesk (MIT, about 700 stars) | Remote desktop with MCP | iOS/Android "coming"; no approval gate found in its README. Has a web client |
 | TailRemote (AGPL, 13k stars) | Very fast browser remote desktop | Agents can install and diagnose it, not share the session. No outside PRs |
 | RustDesk | General remote desktop | Not built around agents |
 
-So phone approval alone is NOT the difference. The difference is one session shared by human and agent: live screen, approval in context, instant takeover, any agent, open source.
+So phone approval alone is NOT the difference. Since December 2026 the shared session (live screen, approval, takeover, any agent) is not either: Aglit and GOAT 2 offer it. What we can show today is a gate on the agent's own hook that fails closed, tested in public, with no account and no relay. The fourth go / no-go condition below is open again until someone has tried both.
 
 ## Principles
 1. View-only by default. Control is a separate grant.
