@@ -12,7 +12,7 @@ Taken on 2026-12-22 on a Mac Studio (M4 Max, macOS 26.5) with a 1920x1080, 100 H
 | MacBook Air on the LAN, headless | test pattern | 397 | 26.5 | **38.9 ms** | 87.9 ms | 138 ms | ±2.6 ms |
 | MacBook Air over Tailscale, headless | test pattern | 374 | 24.9 | 29.5 ms | 95.8 ms | 114.3 ms | ±3.7 ms |
 
-The window on the Air is four 15 second runs in two sessions, 2,417 frames together, and shows the range. Every other row is one such run after a 3 second warm-up, and does not show how much runs differ. Those used commit `69d0431`. Later commits changed how a lost picture is reported, not how frames are captured, encoded or sent.
+The window on the Air is four 15 second runs in two sessions, 2,417 frames together, and shows the range. Every other row is one such run after a 3 second warm-up, and does not show how much runs differ. Those used commit `e0bac99`. Later commits changed how a lost picture is reported, not how frames are captured, encoded or sent.
 
 **The Chrome window on the Air is the row that counts for the LAN.** The Air is an M1 with its built-in display, on macOS 26.5.1. It ran Chrome 159 with a temporary profile, and the window was in front. The page drew at 44 to 49 Hz and dropped 145 to 181 frames in each run of the first session. A run counts only if the window stayed in view and the screen was unlocked. One more was discarded because something covered the window, so the second session has a single run. Compare the same Mac at 38 ms: most of the difference arises on the Air or on the way there, and we did not find out where.
 
