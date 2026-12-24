@@ -16,6 +16,7 @@ A developer who leaves Claude Code, Codex or another agent running on a Mac and 
 | freefall, Opensky, DeskDive | Agent controls the local desktop | No remote use found in README or issues. DeskDive's approval must be clicked on that PC |
 | QuickDesk (MIT, about 700 stars) | Remote desktop with MCP | iOS/Android "coming"; no approval gate found in its README. Has a web client |
 | TailRemote (AGPL, 13k stars) | Very fast browser remote desktop | Agents can install and diagnose it, not share the session. No outside PRs |
+| Jump Desktop (proprietary) | Agents use its remote sessions while you watch and take over (beta) | No approval step found. Does not cover commands an agent runs by itself |
 | RustDesk | General remote desktop | Not built around agents |
 
 So phone approval alone is NOT the difference. Since December 2026 the shared session (live screen, approval, takeover, any agent) is not either: Aglit and GOAT 2 offer it. The difference is that the approval can be trusted: it is on from the start, sits on the agent's own hook, takes a yes only from a paired viewer, treats everything else as a no, and needs no account and no relay. The approval parts have [tests](THREAT_MODEL.md). Features that do not serve this wait.
@@ -30,6 +31,8 @@ So phone approval alone is NOT the difference. Since December 2026 the shared se
 7. Never copy code from AGPL projects (TailRemote, RustDesk). Licence: Apache-2.0.
 
 ## Milestones
+The first plan. What comes next is in the [roadmap](ROADMAP.md).
+
 - **M0, prove it:** Mac screen in a browser with measured latency; mouse and keyboard; one approval round trip from Claude Code. Throwaway quality is fine for the UI, not for the safety gate.
 - **M1, usable daily:** pairing by QR, device list and revoke, reconnect, Stop, takeover, action log, permission walkthrough, signed app.
 - **M2, launch:** 30-second demo, one-command install, README with measured numbers, Codex support, Face ID (WebAuthn) for approvals.

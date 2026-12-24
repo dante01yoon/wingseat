@@ -2,6 +2,17 @@
 
 Newest first. Facts from public pages, with the day we read them. We ran none of these apps, so "not found" means not found in what we read.
 
+## 2026-12-24: remote desktops
+
+| | Read | Notes |
+|---|---|---|
+| RustDesk 1.5.5, 137,419 stars | [Phones](https://rustdesk.com/blog/rustdesk-remote-control-android-ios/), [mobile guide](https://rustdesk.com/docs/en/manual/mobile/), [client](https://rustdesk.com/docs/en/client/), [settings](https://rustdesk.com/docs/en/self-host/client-configuration/advanced-settings/), [unattended access](https://rustdesk.com/blog/rustdesk-unattended-access-setup/), [pricing](https://rustdesk.com/pricing.html) | iPhone app that only controls, with a mouse and a touch mode. Its [public web client](https://rustdesk.com/web/) is a preview. A self-hosted one needs a paid plan where users × 10 + devices is at least 400. The login screen is documented for Windows. Others offer [MCP bridges](https://glama.ai/mcp/servers/bnxnxhaldb) to it; we found none in its own docs |
+| TailRemote 2.4.0, 16,201 stars | [README](https://github.com/LewisOrton/tailremote), [docs](https://tailremote.com/docs), [agent skill](https://tailremote.com/SKILL.md) | Any browser, with a QR code. Virtual displays, remote unlock, sound, files by drag and drop, a mode for slow networks. Notarized. Its skill lets an agent install and diagnose it, not use the screen |
+| Jump Desktop | [Home](https://jumpdesktop.com/), [plans](https://jumpdesktop.com/pricing-plans.html) | "Mission Control" (beta): an agent uses up to 8 computers through an MCP server, you watch and click Take control. That covers what the agent does through Jump, not the commands Claude Code runs by itself. No approval step found. Connections without its cloud, and keeping a host awake, are in the top plan |
+| Chrome Remote Desktop | [Computer](https://support.google.com/chrome/answer/1649523?hl=en&co=GENIE.Platform%3DDesktop), [iPhone](https://support.google.com/chrome/answer/1649523?hl=en&co=GENIE.Platform%3DiOS) | Phones need the app. With a Mac, touch mode is not available, only the trackpad. The Google account and the basic file transfer are from [RustDesk's comparison](https://rustdesk.com/blog/chrome-remote-desktop-alternative/), a competitor |
+
+**What it means.** We lose to all four as a remote desktop, and should not try to win there. Jump Desktop is the one to watch: it already shows an agent's session live and lets a person take over. What none of them documents is making Claude Code or Codex ask before a command. The [roadmap](ROADMAP.md) takes from them only what the approval needs: being reached, a quick start and a picture that survives a bad network.
+
 ## 2026-12-23
 
 **Two projects now offer what we called our difference: a live desktop on a phone, approvals, human takeover and more than one vendor's agent.**
