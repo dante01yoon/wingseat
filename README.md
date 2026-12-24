@@ -1,67 +1,139 @@
-# Wingseat
+<div align="center">
 
-Watch the AI agent working on your Mac from any browser, approve what matters, and take the mouse whenever you want.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/wordmark-dark.svg">
+  <img src="docs/media/wordmark-light.svg" width="340" alt="Wingseat">
+</picture>
 
-![A phone allows one command of Claude Code with two taps, takes control, then stops the agent](docs/demo.gif)
+### Your AI agent asks. You answer from your phone.
 
-*Real Claude Code, host and hook. The phone is the iOS Simulator, tapped by a script, and a test pattern stands in for the Mac's screen. The left side is redrawn from their output. Nothing is cut or sped up.*
+Run Claude Code or Codex on your Mac and walk away. Every command and edit stops until you allow it.<br>
+See the live screen, take the mouse, or stop everything, from any browser.
 
-- **It asks from the start.** Commands, edits and MCP calls wait for you. Reading files does not.
-- **Only a paired viewer can say yes.** The agent's connection has no message for it.
-- **Everything else is a no:** no answer, a lost connection, a crash, an input we cannot parse.
-- **No account, no relay, no telemetry.**
+<a href="https://github.com/dante01yoon/wingseat/actions/workflows/ci.yml"><img src="https://github.com/dante01yoon/wingseat/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-2f9e6e" alt="Apache-2.0"></a>
+<img src="https://img.shields.io/badge/macOS-14%2B%20Apple%20silicon-181b20?logo=apple" alt="macOS 14 or later, Apple silicon">
+<img src="https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-e0a030" alt="Works with Claude Code and Codex">
+<img src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust" alt="Rust 2024">
+
+[**Install**](#install) · [**Quick start**](#quick-start) · [How it works](#how-it-works) · [Safety](#safety) · [Compare](#compare) · [FAQ](#faq) · [Docs](#docs)
+
+<img src="docs/media/hero.gif" width="800" alt="Claude Code asks to delete a folder. The request appears on the phone, and two taps allow it.">
+
+</div>
+
+## Why
+
+An agent that works alone needs to run commands, and one of them will be the wrong one. Skipping permissions is a gamble. Sitting next to it defeats the point.
+
+Wingseat puts you in the seat by the wing: not flying, but you see what is going on, and no command or edit runs without your yes.
+
+<table>
+<tr>
+<td width="33%" valign="top"><img src="docs/media/icons/ask.svg" width="40" alt=""><br><b>It asks from the start</b><br>Commands, edits and MCP calls wait for you, whatever permission mode the agent runs in.</td>
+<td width="33%" valign="top"><img src="docs/media/icons/deny.svg" width="40" alt=""><br><b>No answer means no</b><br>A timeout, a lost connection, a crash or nobody watching all block the action.</td>
+<td width="33%" valign="top"><img src="docs/media/icons/allow.svg" width="40" alt=""><br><b>Hard to allow by accident</b><br>You scroll to the end of the request, then tap twice. If the button moves, you start over.</td>
+</tr>
+<tr>
+<td width="33%" valign="top"><img src="docs/media/icons/takeover.svg" width="40" alt=""><br><b>Take over any time</b><br>The agent pauses while you use the mouse and keyboard, with a trackpad made for one thumb.</td>
+<td width="33%" valign="top"><img src="docs/media/icons/stop.svg" width="40" alt=""><br><b>Stop that stops</b><br>One tap pauses. The second ends the agent and the command it is running.</td>
+<td width="33%" valign="top"><img src="docs/media/icons/private.svg" width="40" alt=""><br><b>Your network only</b><br>LAN or Tailscale. No account, no relay, no telemetry, no app on the phone.</td>
+</tr>
+</table>
+
+## See it
+
+<table>
+<tr>
+<td width="33%" align="center"><img src="docs/media/takeover.gif" alt="Taking control on the phone, moving the pointer and typing"><br><b>Take over</b><br><sub>Point, click and type, in Korean too</sub></td>
+<td width="33%" align="center"><img src="docs/media/stop.gif" alt="One tap on Stop pauses the agent, the second ends it"><br><b>Stop</b><br><sub>Pause first, then end</sub></td>
+<td width="33%" align="center"><img src="docs/media/no-answer.gif" alt="The connection drops and the request is denied"><br><b>Nobody there</b><br><sub>The request is denied</sub></td>
+</tr>
+</table>
+
+## Install
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/dante01yoon/wingseat/main/scripts/install.sh | sh
 ```
 
-For Macs with Apple silicon. The build is [not notarized by Apple](#run-it).
+You need a Mac with Apple silicon, macOS 14 or later, and Claude Code 2.1.332 or Codex 0.177.4 or later.
 
-**What it does not protect against.** An allowed command is not sandboxed: it can do whatever you can. Agents that you start without `wingseat` are not gated. Reading files never asks. A phone left unlocked can approve. The [threat model](docs/THREAT_MODEL.md#what-it-does-not-protect-against) has the full list, and the tests behind the promises above. Read it before you rely on this.
+> [!NOTE]
+> The build is **not notarized by Apple**. macOS [still ran it](docs/DESIGN.md#release) on the Mac we tried, because it came through `curl` and not through a browser. [The script](scripts/install.sh) compares the download with its checksum, uses no sudo, and does not touch your shell's files. To undo it, run `rm ~/.local/bin/wingseat`.
 
-This is milestone 3: one Mac, one viewer, and Claude Code or Codex. The maintainer [uses AI tools](CONTRIBUTING.md#no-ai-generated-contributions) on this project, including for much of the initial code.
+<details>
+<summary>Build from source instead</summary>
 
-## Run it
+With Rust 1.91 or later:
 
-You need a Mac with Apple silicon, macOS 14 or later, and Claude Code 2.1.332 or Codex 0.177.4 or later. The app you start the host from, such as Terminal, needs Screen Recording permission. For `--control` it also needs Accessibility.
+```sh
+git clone https://github.com/dante01yoon/wingseat && cd wingseat
+./scripts/build.sh      # then use target/release/wingseat
+```
 
-1. Install the latest release to `~/.local/bin`, without sudo:
+</details>
 
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/dante01yoon/wingseat/main/scripts/install.sh | sh
-   ```
+## Quick start
 
-   **The build is not signed with an Apple Developer ID and not notarized**, so Apple has not checked it. macOS [still ran it](docs/DESIGN.md#release) on the Mac we tried, because it came through `curl` and not through a browser. [The script](scripts/install.sh) compares the download with its checksum, does not touch your shell's files, and leaves everything as it was if a step fails. To undo it, run `rm ~/.local/bin/wingseat`.
+**1. Check your Mac.** This names any missing permission and how to fix it. The app you start Wingseat from, such as Terminal, needs Screen Recording, and Accessibility for `--control`.
 
-   Or build it from source, with Rust 1.91 or later, and use `target/release/wingseat` below:
+```sh
+wingseat doctor
+```
 
-   ```sh
-   ./scripts/build.sh
-   ```
+**2. Start the host.** It prints a link that works once. For a phone, use your Mac's Tailscale address:
 
-   `wingseat doctor` checks permissions, agents and hooks, and gives the exact fix for each problem.
+```sh
+wingseat host --control --listen 100.x.y.z:7878
+```
 
-2. Start the host. It prints a link that works once.
+**3. Open the link** on your phone.
 
-   ```sh
-   wingseat host             # view-only, this Mac only
-   wingseat host --control   # the viewer may take the mouse and keyboard
-   ```
+**4. Start the agent** in a different terminal app:
 
-3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead:
+```sh
+wingseat claude -p "clean up the build directory"
+```
 
-   ```sh
-   wingseat host --listen 100.x.y.z:7878
-   ```
+The first request is on your phone.
 
-4. In a different terminal app, start the agent through Wingseat. Arguments go to the agent.
+### Commands
 
-   ```sh
-   wingseat claude -p "clean up the build directory"
-   wingseat codex "clean up the build directory"
-   ```
+| Command | What it does |
+|---|---|
+| `wingseat host` | Shows the screen, on this Mac only |
+| `wingseat host --control` | Also lets the viewer use the mouse and keyboard |
+| `wingseat host --listen IP:PORT` | Lets another device on your LAN or tailnet connect |
+| `wingseat claude …` | Claude Code behind the gate. Arguments go to it |
+| `wingseat codex …` | Codex behind the gate. [Only some arguments](docs/DESIGN.md#codex-the-same-hook-fewer-guarantees) are passed on; `resume` and `--cd` are not |
+| `wingseat doctor` | Checks permissions, agents and hooks |
 
-   For Codex, [only some arguments](docs/DESIGN.md#codex-the-same-hook-fewer-guarantees) are passed on. `resume` and `--cd` are not.
+### On the phone
+
+| Do this | On the Mac |
+|---|---|
+| Slide | The pointer moves |
+| Tap | Click |
+| Tap, then slide | Drag |
+| Two fingers | Scroll |
+| Two-finger tap | Right click |
+| Pinch | Zoom the picture |
+| **Touch** | Tap things directly instead |
+| **Type** | Opens the keyboard |
+| **⌘** | Waits for the next key, and offers copy and paste |
+
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/media/how-dark.svg">
+  <img src="docs/media/how-light.svg" width="960" alt="The agent's hook asks the gate in the Wingseat host. The host shows the request and the live screen in your phone's browser. Only an Allow from there lets the action run.">
+</picture>
+
+Both agents can ask a hook before they use a tool. Wingseat is that hook. It asks the host, and the host asks you. The agent's own connection has no message that could approve anything.
+
+<details>
+<summary><b>What changes for the agent</b></summary>
 
 Claude Code can read files freely. Codex reads with shell commands, so it asks for those too. Everything else waits for you, whatever permission mode the agent runs in. If you deny, do not answer within two minutes, or lose the connection, the action does not run.
 
@@ -70,7 +142,10 @@ Two things work differently from starting the agent yourself, because [what you 
 - Claude Code keeps your `CLAUDE.md` but not your settings, skills, plugins or MCP servers. Add MCP servers with `--mcp-config`.
 - Codex has no web search, image generation or memories, and approved commands start with an empty standard input.
 
-While it runs:
+</details>
+
+<details>
+<summary><b>The buttons in detail</b></summary>
 
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
@@ -78,11 +153,91 @@ While it runs:
 - **Ctrl-\** in the host's terminal forgets every paired device at once, for example when you lost your phone. The host has to be in the foreground there. The next link lets you back in.
 - **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only a plain program name and a hash.
 
-On a phone with control, the picture works like a trackpad: slide to move the pointer, tap to click, tap and slide to drag, two fingers to scroll, a two-finger tap to right-click, pinch to zoom. **Touch** switches to tapping things directly. **Type** opens the keyboard. **⌘** waits for the next key and offers copy and paste. [More](docs/DESIGN.md#phone).
+</details>
+
+<details>
+<summary><b>When the connection drops</b></summary>
 
 If the connection drops, the page comes back by itself. Requests that were waiting stay denied. A reload works too if the page is on another device over Tailscale. A phone may reload a page that was long in the background. Do not open that address on the Mac through a proxy on another device: [the agent could read the stored secret](docs/THREAT_MODEL.md#coming-back-without-a-new-link). In a browser on the Mac itself, a reload needs the new link that the host prints. On a LAN address, or if the `tailscale` command is missing, every interruption does. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
-## Test it
+</details>
+
+## Safety
+
+> [!IMPORTANT]
+> **An allowed command is not sandboxed.** It can do whatever you can. Agents started without `wingseat` are not gated, reading files never asks in Claude Code, and a phone left unlocked can approve. Read [what it does not protect against](docs/THREAT_MODEL.md#what-it-does-not-protect-against) before you rely on this.
+
+| What we checked | Result |
+|---|---|
+| Random sessions against the gate in CI | 5,000 sessions, 0 actions let through that were not allowed ([method](docs/MEASUREMENTS.md#random-sessions)) |
+| Deliberate bugs put into the gate and viewer checks | 45 of 45 noticed by a test |
+| Real Claude Code and Codex: allow, deny, stop, crash, tricks | 16 of 16 scenarios pass |
+| The phone page in Safari in the iOS Simulator | 24 of 24 scenarios pass |
+| Pressing **Take control** until the agent is held, from another Mac over Tailscale | 46 to 57 ms, p95 |
+| Screen to screen on a LAN, test pattern in Chrome | 85 to 87 ms, median |
+
+[The scorecard](docs/SCORECARD.md) also lists what is **not** proven yet, such as how comfortable the controls are on a real iPhone.
+
+## Compare
+
+From public docs, and GOAT 2's source, on 2026-12-23. We did not run these apps, and they change quickly. [Sources](docs/COMPETITORS.md)
+
+| | Wingseat | GOAT 2 | Aglit | Claude Code Remote Control |
+|---|---|---|---|---|
+| Asks before commands by default | ✅ | ❌ full access unless you change it | ✅ according to its docs | ✅ |
+| Live desktop and takeover from a phone | ✅ | ✅ | ✅ | not found |
+| More than one vendor's agent | ✅ 2 | ✅ many | ✅ many | ❌ |
+| Works without an account | ✅ | ✅ no hub | hosted use needs one | ❌ |
+| Windows host | ❌ | ✅ | ✅ | – |
+| Native phone app | ❌ browser only | ✅ beta | ✅ | ✅ |
+| Licence | Apache-2.0 | MIT | AGPL-3.0 core | proprietary |
+
+Pick one of the others if you want many agents, many machines or Windows. Pick Wingseat if you want a small gate that is strict and easy to check.
+
+## FAQ
+
+<details><summary><b>Claude Code already asks for permission. Why this?</b></summary>
+
+If its own Remote Control on your phone is enough, use that. Wingseat adds the live screen and takeover, covers Codex with the same page, and needs no cloud account to reach your phone.
+</details>
+
+<details><summary><b>Does my screen leave my network?</b></summary>
+
+Not through us. The picture goes from your Mac to your browser over your LAN or tailnet. Tailscale may relay its encrypted traffic when the two devices cannot connect directly. The agent still talks to its own provider as usual.
+</details>
+
+<details><summary><b>Can the agent approve itself?</b></summary>
+
+Its connection to the host has no way to. But it runs as the same macOS user as the host, so this is not a wall against a hostile program on your Mac. The [threat model](docs/THREAT_MODEL.md) is specific about where the line is.
+</details>
+
+<details><summary><b>What if I lose my phone?</b></summary>
+
+Press **Ctrl-\** in the host's terminal. Every paired device is forgotten at once.
+</details>
+
+<details><summary><b>Android? Windows? Linux?</b></summary>
+
+The viewer is a web page, so any modern browser should do, but we have only tested Safari on iOS and Chrome. The host is macOS only.
+</details>
+
+<details><summary><b>Was this written with AI?</b></summary>
+
+Yes, much of the initial code. The maintainer uses AI tools and is accountable for the result. Outside contributions must be written by a person, and [CONTRIBUTING.md](CONTRIBUTING.md#no-ai-generated-contributions) explains why.
+</details>
+
+## Docs
+
+| | |
+|---|---|
+| [Threat model](docs/THREAT_MODEL.md) | What is protected, what is not, and the test for each promise |
+| [Design](docs/DESIGN.md) | Why it works the way it does |
+| [Measurements](docs/MEASUREMENTS.md) | Every number, with its method |
+| [Scorecard](docs/SCORECARD.md) | What we want to be best at, and what is unproven |
+| [Strategy](docs/STRATEGY.md) | What this is, and what we will not build |
+
+<details>
+<summary><b>Run the tests</b></summary>
 
 ```sh
 cargo test                       # the gate, the network checks and the real hook binary
@@ -101,7 +256,10 @@ node bench/input.mjs             # moves the real cursor, only when the Mac has 
 
 No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
 
-## Find your way around
+</details>
+
+<details>
+<summary><b>Find your way around the code</b></summary>
 
 | File | What it owns |
 |---|---|
@@ -115,12 +273,10 @@ No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.m
 | `src/input.rs`, `src/keys.rs` | Mouse and keyboard |
 | `web/` | The viewer page. No build step. `cards.js` is the approval, `connection.js` the way back, `touch.js` the fingers, `typing.js` the on-screen keyboard, `view.js` which part of the Mac you see |
 
-[Design](docs/DESIGN.md) explains the choices and [Measurements](docs/MEASUREMENTS.md) has the numbers.
+</details>
 
 ## Contributing
 
 Bug reports and focused fixes are welcome. **AI-generated contributions are not accepted**; [CONTRIBUTING.md](CONTRIBUTING.md) explains the rule, and is open about the maintainer's own use of AI. Report security problems [privately](SECURITY.md).
-
-[Strategy](docs/STRATEGY.md) says what this is and is not. [Scorecard](docs/SCORECARD.md) lists what we want to be best at and what is still unproven.
 
 Licensed under [Apache-2.0](LICENSE).
