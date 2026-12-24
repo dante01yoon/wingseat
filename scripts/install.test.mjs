@@ -155,10 +155,9 @@ test("an Intel Mac, and a macOS that is too old", async () => {
 });
 
 test("a program that does not run here", async () => {
-  // package.sh packs arm64 only, so this one is arm64 with a signature that macOS rejects.
+  // package.sh packs arm64 only. A missing signature is not enough: GitHub's runners run that.
   const [archive, checksum] = pack("broken", (path) => {
-    copyFileSync(file("../target/release/wingseat"), path);
-    execFileSync("codesign", ["--remove-signature", path], { stdio: "pipe" });
+    execFileSync("cc", ["-arch", "arm64", "-x", "c", "-o", path, "-"], { input: "int main(void) { return 1; }", stdio: "pipe" });
   });
   changedNothing(await install({ serve: { archive, checksum } }), /does not run on this Mac/);
 });
