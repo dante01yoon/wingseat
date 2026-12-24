@@ -49,7 +49,7 @@ While it runs:
 
 - **Allow once** works after you have scrolled through the whole request, and takes two taps.
 - **Take control**, or **Pause agent** without `--control`, holds every tool call until you hand back.
-- **Stop** pauses the agent with the first tap. A second one within 5 seconds kills the agent and the command it is running, then ends the host. If you suspended the agent with Ctrl-Z, it ends when you bring it back with `fg`.
+- **Stop** pauses the agent with the first tap. A second one, 0.4 to 5 seconds later, kills the agent and the command it is running, then ends the host. If you suspended the agent with Ctrl-Z, it ends when you bring it back with `fg`.
 - **Ctrl-\** in the host's terminal forgets every paired device at once, for example when you lost your phone. The host has to be in the foreground there. The next link lets you back in.
 - **Session** lists what the agent asked for, and the paired devices, which you can forget. The same list is in `~/.wingseat/actions.jsonl`. Of a shell command it keeps only a plain program name and a hash.
 

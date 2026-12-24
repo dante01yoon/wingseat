@@ -118,11 +118,13 @@ The first real iPhone session worked and was uncomfortable. A finger covers what
 
 **The picture gets the screen.** What you need with one thumb is in one row at the bottom, or beside the picture when the phone lies on its side. With the keyboard open, only a key row stays: Stop, the four modifiers, esc, tab and arrows. The typed text shows over the lower edge of the picture. On its side, the phone has room for only Stop beside the strip of picture. There are no settings.
 
+**Requests wait out of sight while you have control.** The agent is paused then, and the button says how many wait: "Hand back (2 waiting)". The cards come back when you hand back, and only then can you deny one on a phone. Routine requests, such as reading a file, need no approval: those held during the pause go through on Hand back, without a question.
+
 **Modifiers wait for one key.** Tap ⌘, then a key, a shortcut such as Copy, or a place on the picture. The next key does not have it any more. While ⌘ waits, the shortcuts take the place of the other buttons, and only Stop stays. Tapping a modifier also ends the open Korean syllable, or iOS would join the shortcut's letter to it.
 
 **Typing compares the text field before and after**, whatever events led there. Safari on iOS reports no composition for Hangul: it deletes the syllable and inserts the new one for each letter ([what we saw](MEASUREMENTS.md#hangul-on-ios)). We hold back the syllable that is still open, for up to 0.6 s, so that the Mac gets finished ones. We send text as text, not as keys, and the Mac types it whatever its keyboard layout is. A click also moves the focus to a second field and back, because otherwise iOS goes on with the old syllable at the new place.
 
-**Stop takes two taps, and the first one already works.** It pauses the agent at once, like Take control. The second, within 5 s, kills the agent. So a hurried tap is never wasted, and a stray one can be undone. A command that is already running goes on until the second tap.
+**Stop takes two taps, and the first one already works.** It pauses the agent, like Take control, as soon as the host has carried out the input sent before it. That is at once, except after [a long paste](THREAT_MODEL.md#what-it-does-not-protect-against). The second, 0.4 to 5 s later, kills the agent. A quicker one is taken for a double tap and does nothing. So a hurried tap is never wasted, and a stray one can be undone. The page asks for the pause even if the agent seems paused, because a tap on Hand back may still be on its way. A command that is already running goes on until the second tap. Stop does not scroll away with the shortcuts, and moves into the Session dialog while that is open.
 
 Allow takes two taps rather than a long press. That works with a keyboard and a screen reader, and a double tap is too quick to count.
 

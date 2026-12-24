@@ -86,6 +86,8 @@ export class Typing {
   #modifiers;
   /** What this field has typed on the Mac since it was last empty. */
   #sent = "";
+  /** An edit replaced the filler too, so a space at the start is the user's. */
+  #isFillerGone = false;
   #isComposing = false;
   #isRenewing = false;
   #timer;
@@ -100,7 +102,10 @@ export class Typing {
     this.#field = field;
     this.#spare = spare;
     this.#modifiers = modifiers;
-    field.value = FILLER;
+    this.#write("");
+    field.addEventListener("beforeinput", () => {
+      if (field.selectionStart === 0 && field.selectionEnd > 0) this.#isFillerGone = true;
+    });
     field.addEventListener("compositionstart", () => (this.#isComposing = true));
     field.addEventListener("compositionend", () => {
       this.#isComposing = false;
@@ -143,9 +148,14 @@ export class Typing {
     this.#isRenewing = false;
   }
 
+  #write(text) {
+    this.#field.value = FILLER + text;
+    this.#isFillerGone = false;
+  }
+
   #empty() {
     clearTimeout(this.#timer);
-    this.#field.value = FILLER;
+    this.#write("");
     this.#sent = "";
   }
 
@@ -162,7 +172,7 @@ export class Typing {
     clearTimeout(this.#timer);
     if (this.#isComposing) return;
     const { value } = this.#field;
-    const isPastStart = !value.startsWith(FILLER);
+    const isPastStart = this.#isFillerGone || !value.startsWith(FILLER);
     const text = isPastStart ? value : value.slice(FILLER.length);
     if (this.#modifiers.isShortcut && text !== this.#sent) return this.#shortcut(text);
 
@@ -178,7 +188,7 @@ export class Typing {
 
     if (isPastStart) {
       if (!deletes && !text) this.#key("Backspace");
-      this.#field.value = FILLER + text;
+      this.#write(text);
     }
     if (isOpen) this.#later(SYLLABLE_MS);
     else if (text.endsWith("\n")) this.#empty();
@@ -188,7 +198,7 @@ export class Typing {
   #shortcut(text) {
     const { deletes, insert } = difference(this.#sent, text);
     const code = insert ? keyFor(letters(insert)[0]) : deletes ? "Backspace" : undefined;
-    this.#field.value = FILLER + this.#sent;
+    this.#write(this.#sent);
     if (code) this.#key(code);
     else this.#modifiers.clear();
     this.renew();

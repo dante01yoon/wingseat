@@ -30,10 +30,16 @@ const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
  * @param {import("./view.js").View} view
  * @param {() => boolean} isDriving
  * @param {(event: object) => void} send
- * @returns {{isDirect: boolean, stop(): void}} `isDirect` chooses touch
+ * @returns {{isDirect: boolean, stop(): void}} `isDirect` chooses touch. `stop` ends the gesture, whatever the fingers still do
  */
 export function forwardTouch(stage, view, isDriving, send) {
-  const hand = { isDirect: false, stop };
+  const hand = {
+    isDirect: false,
+    stop() {
+      stop();
+      fingers.clear();
+    },
+  };
   /** @type {Map<number, {x: number, y: number}>} */
   const fingers = new Map();
   /** pressing, holding, moving, dragging, scrolling, viewing, pair (two fingers, not clear yet) or nothing */
@@ -186,7 +192,7 @@ export function forwardTouch(stage, view, isDriving, send) {
     if (mode === "nothing") return;
     const was = mode;
     stop();
-    if (event.type === "pointercancel" || !isDriving()) return;
+    if (event.type !== "pointerup" || !isDriving()) return;
     const took = event.timeStamp - start.time;
     if (was === "scrolling") return letGlide(event.timeStamp);
     if (was === "pair") return took < TAP_MS ? click("right", 1) : undefined;
@@ -207,5 +213,8 @@ export function forwardTouch(stage, view, isDriving, send) {
   };
   stage.addEventListener("pointerup", lift);
   stage.addEventListener("pointercancel", lift);
+  // It also follows every pointerup, which has done everything by then.
+  stage.addEventListener("lostpointercapture", lift);
+  addEventListener("blur", hand.stop);
   return hand;
 }

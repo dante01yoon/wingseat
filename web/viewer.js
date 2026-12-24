@@ -121,8 +121,6 @@ function renderAsks(isHuman) {
     if (waiting.has(id)) continue;
     card.element.remove();
     cards.delete(id);
-    // The others moved up.
-    settleCards();
   }
   for (const ask of status.asks) {
     if (!cards.has(ask.id)) {
@@ -134,7 +132,10 @@ function renderAsks(isHuman) {
   }
 }
 setInterval(() => cards.forEach((card) => card.tick()), 1000);
-const settleCards = () => cards.forEach((card) => card.settle());
+(function watchPlaces() {
+  cards.forEach((card) => card.isInPlace());
+  requestAnimationFrame(watchPlaces);
+})();
 
 const OUTCOMES = { asked: "Asked", allowed: "Allowed", denied: "Denied", withdrawn: "Withdrawn" };
 
@@ -164,7 +165,10 @@ function showSession({ devices, actions }) {
 }
 
 turn.onclick = () => {
-  connection.send(status?.turn === "human" ? "hand_back" : "take_over");
+  const isHuman = status?.turn === "human";
+  connection.send(isHuman ? "hand_back" : "take_over");
+  // The next tap on Stop has to pause the agent again.
+  if (isHuman) forgetStop();
   turn.blur();
 };
 
@@ -183,7 +187,8 @@ stop.onclick = ({ timeStamp }) => {
     if (timeStamp - stopTapped > STOP_AGAIN_MS) connection.send("stop");
     return;
   }
-  if (status?.turn !== "human") connection.send("take_over");
+  // Also if the agent seems paused: a tap on Hand back may be on its way.
+  connection.send("take_over");
   stopTapped = timeStamp;
   stop.textContent = "Tap again to end";
   stop.classList.add("confirm");
@@ -192,7 +197,10 @@ stop.onclick = ({ timeStamp }) => {
 session.onclick = () => {
   connection.send("session");
   details.showModal();
+  // Nothing outside an open dialog can be tapped.
+  $("close").after(stop);
 };
+details.onclose = () => $("bar").prepend(stop);
 
 const sendInput = (event) => connection.send("input", { event });
 forwardInput(screen, isDriving, sendInput);
@@ -242,6 +250,7 @@ function showDriving() {
 }
 
 direct.onclick = () => {
+  hand.stop();
   hand.isDirect = !hand.isDirect;
   direct.ariaPressed = hand.isDirect;
   showHand();
@@ -261,7 +270,6 @@ for (const key of document.querySelectorAll("#keys button")) {
 visualViewport?.addEventListener("resize", () => {
   document.body.style.height = visualViewport.scale === 1 ? `${visualViewport.height}px` : "";
   scrollTo(0, 0);
-  settleCards();
 });
 
 const ages = [];

@@ -87,11 +87,11 @@ createInterface({ input: host.stdout }).on("line", (line) => (link = new URL(lin
 const DENIED = "Blocked by Wingseat. The human denied this action.";
 const GONE = "Blocked by Wingseat. No one is watching this session, so the action was not approved.";
 /** Runs the real hook process. "ran", or why not. */
-const hook = (command) => {
+const hook = (command, tool = "Bash") => {
   const child = start(WINGSEAT, ["hook", "--socket", socket, "claude"], ["pipe", "ignore", "pipe"]);
   let why = "";
   child.stderr.on("data", (chunk) => (why += chunk));
-  child.stdin.end(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command }, cwd: "/tmp/demo" }));
+  child.stdin.end(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command }, cwd: "/tmp/demo" }));
   return once(child, "close").then(([code]) => (code === 0 ? "ran" : code === 2 ? why.trim() : `exit ${code}`));
 };
 
@@ -468,6 +468,16 @@ scenario("typing Korean, English and digits", async () => {
   }
 });
 
+/** Taps Stop where it is. The first tap must pause the agent, so that even reading waits. */
+async function tapStop() {
+  await press("Stop");
+  await shows("Tap again to end", 2000);
+  const read = hook("", "Read");
+  assert.equal(await Promise.race([read, sleep(700).then(() => "waiting")]), "waiting", "Stop pauses the agent");
+  return { read };
+}
+const stopForgets = () => until("Stop to forget the first tap", () => find("Stop"), 7000);
+
 scenario("rotate", async () => {
   await drive();
   const upright = palm;
@@ -480,6 +490,17 @@ scenario("rotate", async () => {
     await hands.pointer.click(middle(item));
     await sleep(700);
     assert.deepEqual(clicks(await mac()), one("left"));
+    // The shortcuts are more than fit beside the picture.
+    await press("Command");
+    const place = centre(await find("Undo"));
+    await touch([slide(place, plus(place, [0, -110]))]);
+    await sleep(800);
+    await shot("sideways-command");
+    await tapStop();
+    await stopForgets();
+    await touch([slide(place, plus(place, [0, 110]))]);
+    await sleep(800);
+    await press("Command");
     await press("Type");
     await sleep(1500);
     await shot("sideways-typing");
@@ -487,7 +508,8 @@ scenario("rotate", async () => {
     await mac("empty");
     await type("가로");
     await settled((now) => now.text === "가로", "typing sideways");
-    assert.ok(await find("Stop"), "Stop is there while typing sideways");
+    await tapStop();
+    await stopForgets();
     await closeKeyboard();
   } finally {
     palm = upright;
@@ -531,11 +553,26 @@ scenario("approval: read, two taps, deny", async () => {
 
 scenario("Stop pauses, and the pause can be undone", async () => {
   await watch();
-  await press("Stop");
-  await shows("Tap again to end");
+  const { read } = await tapStop();
   await shows("You have control");
-  await until("Stop again", () => find("Stop"), 7000);
+  await stopForgets();
   await watch();
+  assert.equal(await read, "ran");
+  assert.equal(host.exitCode, null);
+});
+
+scenario("Stop works over the open Session", async () => {
+  await watch();
+  await press("Session");
+  await shows("Paired devices");
+  await sleep(500);
+  await shot("session");
+  const { read } = await tapStop();
+  await press("Close");
+  await sleep(500);
+  await watch();
+  assert.ok(await find("Stop"), "handing back forgets the first tap");
+  assert.equal(await read, "ran");
   assert.equal(host.exitCode, null);
 });
 

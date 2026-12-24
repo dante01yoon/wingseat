@@ -37,9 +37,9 @@ const browser = await puppeteer.launch({ executablePath: CHROME, headless: true 
 const shot = (page, name) => args.shots && page.screenshot({ path: join(args.shots, `phone-${name}.png`) });
 
 /** Asks like a hook does. Resolves to the host's reply. */
-async function ask(command) {
+async function ask(command, tool = "Bash") {
   const agent = createConnection(socket);
-  const hook = { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command, description: "Clean up" }, cwd: "/tmp/demo" };
+  const hook = { hook_event_name: "PreToolUse", tool_name: tool, tool_input: { command, description: "Clean up" }, cwd: "/tmp/demo" };
   agent.write(`${JSON.stringify({ type: "ask", vendor: "claude", hook })}\n`);
   const [reply] = await once(createInterface({ input: agent }), "line");
   return JSON.parse(reply).type;
@@ -107,6 +107,22 @@ try {
     await sleep(200);
   };
 
+  const isWaiting = async (reply) => (await Promise.race([reply, sleep(300).then(() => "waiting")])) === "waiting";
+  /** Taps Stop where it is, without scrolling to it, and checks that the agent is paused. A request it made is in the result. */
+  const tapStop = async (where) => {
+    const place = await page.$eval("#stop", (stop) => {
+      const { x, y, width, height } = stop.getBoundingClientRect();
+      const middle = [x + width / 2, y + height / 2];
+      return stop.contains(document.elementFromPoint(...middle)) && middle;
+    });
+    assert.ok(place, `${where}: Stop can be tapped`);
+    await page.touchscreen.tap(...place);
+    await page.waitForFunction(() => document.getElementById("stop").textContent === "Tap again to end");
+    const read = ask("", "Read");
+    assert.ok(await isWaiting(read), `${where}: Stop pauses the agent`);
+    return { read };
+  };
+
   // A long command, whose dangerous part is at the end and partly hidden.
   const command = `${Array.from({ length: 60 }, (_, i) => `echo step ${i + 1}`).join("\n")}\nrm -rf \u202e~/work\u200b`;
   let reply = ask(command);
@@ -136,6 +152,9 @@ try {
   await page.tap(".allow");
   await sleep(700);
   assert.deepEqual(await allow(), { text: "Tap again to allow", disabled: false });
+  await page.$eval(".text", (box) => box.scrollTo(0, 0));
+  await sleep(100);
+  assert.deepEqual(await allow(), { text: "Tap again to allow", disabled: false }, "reading on inside the card changes nothing");
   await shot(page, "confirm");
   assert.equal(await Promise.race([reply, "waiting"]), "waiting");
   await sleep(5000);
@@ -145,6 +164,31 @@ try {
   await page.tap(".allow");
   assert.equal(await reply, "allow");
   console.log("ok  a long command has to be read, and takes two taps");
+
+  // Whatever moves the card, the first tap is forgotten.
+  const replies = [ask("rm 1")];
+  const armFirst = async () => {
+    await page.waitForSelector(".allow:not([disabled], .confirm)");
+    await page.tap(".allow");
+    await page.waitForSelector(".allow.confirm:not([disabled])");
+  };
+  await armFirst();
+  replies.push(ask("rm 2"));
+  await page.waitForSelector("article + article");
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  assert.deepEqual(await allow(), { text: "Allow once", disabled: true }, "another request moved the card");
+  replies.push(ask("rm 3"), ask("rm 4"));
+  await page.waitForFunction(() => document.querySelectorAll("article").length === 4);
+  await armFirst();
+  await page.evaluate(() => {
+    document.getElementById("asks").scrollBy(0, 30);
+    document.querySelector(".allow").click();
+  });
+  assert.ok(await isWaiting(replies[0]), "a tap just after scrolling allows nothing");
+  assert.equal((await allow()).text, "Allow once");
+  await page.$$eval(".deny", (buttons) => buttons.forEach((button) => button.click()));
+  assert.deepEqual(await Promise.all(replies), Array(4).fill("deny"));
+  console.log("ok  a card that moved needs both taps again");
 
   // The network goes away for longer than the page waits, and comes back.
   reply = ask("rm b");
@@ -174,6 +218,26 @@ try {
   await page.tap(".deny");
   assert.equal(await reply, "deny");
   console.log("ok  a request that waits comes back unarmed");
+
+  // Stop works although the page has not heard yet that the last tap handed back.
+  await page.tap("#turn");
+  await page.waitForSelector("body.driving");
+  await page.evaluate(() => ["turn", "stop"].forEach((id) => document.getElementById(id).click()));
+  const read = ask("", "Read");
+  assert.ok(await isWaiting(read), "paused");
+  await page.waitForSelector("body.driving");
+  await page.tap("#turn");
+  assert.equal(await page.$eval("#stop", (button) => button.textContent), "Stop", "handing back forgets the first tap");
+  assert.notEqual(await read, "deny");
+  await says("Watching");
+  await page.tap("#session");
+  await page.waitForSelector("dialog[open] #devices li");
+  const paused = await tapStop("Session");
+  await page.tap("#close");
+  await page.tap("#turn");
+  await paused.read;
+  await says("Watching");
+  console.log("ok  Stop right after Hand back, and over the open Session");
 
   // Stop. One tap only pauses.
   await page.tap("#stop");
@@ -299,6 +363,38 @@ try {
   await page.tap("#direct");
   console.log("ok  touch: tap, scroll, drag, right click");
 
+  // The gesture ends with everything that may keep the fingers from being heard.
+  await page.evaluate(() => addEventListener("pointerdown", ({ pointerId }) => (window.finger = pointerId), true));
+  const causes = {
+    "another mode": () => document.getElementById("direct").click(),
+    "a page without focus": () => dispatchEvent(new Event("blur")),
+    "a lost capture": () => document.getElementById("stage").releasePointerCapture(window.finger),
+  };
+  const { x: stageX, y: stageY } = await page.$eval("#stage", (stage) => stage.getBoundingClientRect().toJSON());
+  const point = (x) => ({ touchPoints: [{ x: stageX + x, y: stageY + 200, id: 0 }] });
+  for (const [cause, act] of Object.entries(causes)) {
+    await sleep(400);
+    await touch([[[0, 0]]]);
+    await page.evaluate(() => document.querySelector("[data-hold=ShiftLeft]").click());
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", ...point(100) });
+    for (const x of [110, 120]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", ...point(x) });
+    assert.deepEqual(summary((await sent()).filter(({ down }) => down)).slice(-1), ["button left true 1"], cause);
+    await page.evaluate(act);
+    for (const x of [130, 140]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", ...point(x) });
+    const ended = (await sent()).map(({ kind, code, button, down }) => `${code ?? button ?? kind} ${down}`);
+    assert.deepEqual(ended.filter((event) => !event.startsWith("move")), ["left false", "ShiftLeft false"], cause);
+    assert.ok(!ended.at(-1).startsWith("move"), `${cause}: the finger does nothing any more`);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    assert.deepEqual(await sent(), [], cause);
+    if (cause === "another mode") await page.tap("#direct");
+  }
+  await touch([[[-20, 60], [20, 60]], [[-20, 30], [20, 30]], [[-20, 0], [20, 0]], [[-20, -30], [20, -30]]]);
+  await page.evaluate(() => (document.getElementById("direct").click(), window.sent.splice(0)));
+  await sleep(200);
+  assert.deepEqual(await sent(), [], "it does not glide on in another mode");
+  await page.tap("#direct");
+  console.log("ok  a gesture ends with a change of mode, the focus and the capture");
+
   // Typing. The phone's keyboard takes the lower half.
   await page.tap("#keyboard");
   assert.equal(await page.evaluate(() => document.activeElement.id), "typing");
@@ -320,6 +416,14 @@ try {
   await page.tap("[data-key=Escape]");
   const typed = await sent();
   assert.deepEqual(typed.filter(({ down }) => down !== false).map(({ text, code }) => text ?? code), ["안녕 hi", "Backspace", "\n", "한", "Escape"]);
+  await cdp.send("Input.insertText", { text: "abc" });
+  await sleep(100);
+  await page.$eval("#typing", (field) => field.select());
+  await cdp.send("Input.insertText", { text: " xyz" });
+  await sleep(100);
+  assert.deepEqual((await sent()).filter(({ down }) => down !== false).map(({ text, code }) => text ?? code), ["abc", "Backspace", "Backspace", "Backspace", " xyz"]);
+  await page.tap("[data-key=Escape]");
+  await sent();
 
   await page.tap("[data-hold=MetaLeft]");
   await checkButtons("command");
@@ -337,10 +441,18 @@ try {
   await checkButtons("sideways");
   const sideways = await share(PHONE);
   await shot(page, "sideways");
+  await page.tap("[data-hold=MetaLeft]");
+  await page.$eval("#bar", (bar) => bar.scrollTo(0, bar.scrollHeight));
+  await shot(page, "sideways-command");
+  await tapStop("sideways with ⌘");
+  await page.$eval("#bar", (bar) => bar.scrollTo(0, 0));
+  await page.tap("[data-hold=MetaLeft]");
   await page.tap("#keyboard");
   await resize(SIDEWAYS_TYPING.width, SIDEWAYS_TYPING.height);
   const strip = await share(PHONE);
   await shot(page, "sideways-typing");
+  await page.waitForFunction(() => document.getElementById("stop").textContent === "Stop");
+  await tapStop("sideways, typing");
   await page.$eval("#typing", (field) => field.blur());
   await resize(UPRIGHT.width, UPRIGHT.height);
   const percent = (value) => `${(value * 100).toFixed(1)} %`;

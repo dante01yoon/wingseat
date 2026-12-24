@@ -99,7 +99,7 @@ More picture also means less of the Mac at a time: it now starts filled instead 
 | What | Pointer | Touch |
 |---|---|---|
 | Click a 160x22 px menu item: one click, on it | passes | passes |
-| Put the caret into a word, and type there | passes | passes |
+| Put the caret into a word | passes | passes |
 | Double click: exactly one | passes | passes |
 | Right click | passes | passes |
 | Select a line, copy it and paste it with ⌘ | passes | passes |
@@ -108,10 +108,10 @@ More picture also means less of the Mac at a time: it now starts filled instead 
 
 These pass too, once each per run:
 
-- "안녕하세요 단테입니다", "값진 닭볶음탕 괜찮아" and "한글 English 123" arrive as typed, on three lines. Then 123 is deleted.
+- Typing, in pointer mode only. "안녕하세요 단테입니다", "값진 닭볶음탕 괜찮아" and "한글 English 123" arrive as typed, on three lines. Then 123 is deleted.
 - Delete inside a syllable, at once and after a pause. ⌘ with a letter right after an open syllable.
 - Turning the phone, with and without the keyboard.
-- Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two.
+- Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two. Its first tap pauses the host also over the open Session, and on the side with ⌘ waiting or the keyboard open.
 - Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is refused. The page then comes back by itself with a picture.
 - A reload. On the same Mac it needs a new link, as intended.
 

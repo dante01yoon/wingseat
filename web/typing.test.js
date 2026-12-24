@@ -172,3 +172,20 @@ test("the difference is counted in what a person sees as characters", () => {
   assert.deepEqual(difference("👍🏽", ""), { deletes: 1, insert: "" });
   assert.deepEqual(difference("", "a\nb"), { deletes: 0, insert: "a\nb" });
 });
+
+test("text that replaces the whole field keeps the space it starts with", (t) => {
+  const it = desk(t);
+  it.insert("abc");
+  it.wait(100);
+  Object.assign(it.field, { selectionStart: 0, selectionEnd: it.field.value.length });
+  it.raise("beforeinput");
+  it.field.value = " xyz";
+  it.raise("input");
+  it.wait(100);
+  assert.equal(it.mac(), " xyz");
+  Object.assign(it.field, { selectionStart: 5, selectionEnd: 5 });
+  it.raise("beforeinput");
+  it.insert("!");
+  it.wait(100);
+  assert.deepEqual(it.keys(), ["!"]);
+});

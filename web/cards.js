@@ -25,6 +25,7 @@ export class Card {
   #unread;
   #isArmed = false;
   #arming;
+  #place;
   #isHeld = false;
   /** Set between the first tap and the second. */
   #confirm = null;
@@ -46,10 +47,23 @@ export class Card {
     part(".size").textContent = `${count(ask.text.split("\n").length, "line")}, ${count([...ask.text].length, "character")}`;
     part(".deny").onclick = () => decide(false);
     this.#allow = part(".allow");
-    this.#allow.onclick = () => (this.#confirm ? decide(true) : this.#askAgain());
+    this.#allow.onclick = () => {
+      if (this.isInPlace()) this.#confirm ? decide(true) : this.#askAgain();
+    };
     this.#unread = new Set([part(".text"), part(".details")]);
     for (const box of this.#unread) box.onscroll = () => this.#look();
     this.settle();
+  }
+
+  /** Whether Allow is where it was, whatever could have moved it. If not, the card has to settle again. */
+  isInPlace() {
+    const { x, y, width, height } = this.#allow.getBoundingClientRect();
+    const { offsetLeft, offsetTop, scale } = visualViewport;
+    const place = [x, y, width, height, offsetLeft, offsetTop, scale].join();
+    if (place === this.#place) return true;
+    this.#place = place;
+    this.settle();
+    return false;
   }
 
   /** The card has just appeared or moved. A tap that was on its way must not hit Allow. */

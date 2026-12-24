@@ -83,7 +83,7 @@ dialog { max-height: 86dvh; overflow-y: auto; }
 #actions code { direction: ltr; unicode-bidi: bidi-override; }
 #actions .allowed { color: #7fd6ae; }
 #actions .denied { color: #ff9a96; }
-dialog form { position: sticky; bottom: 0; margin-top: 12px; text-align: right; }
+dialog form { position: sticky; bottom: -16px; display: flex; flex-direction: row-reverse; justify-content: space-between; margin: 4px 0 -16px; padding: 8px 0 16px; background: var(--panel); }
 
 #asks { overflow-y: auto; width: min(400px, 40vw); padding: 12px; border-left: 1px solid var(--line); }
 #asks:empty { display: none; }
@@ -162,8 +162,10 @@ button.danger { border-color: var(--danger); color: #ff9a96; }
   main { flex-direction: row; }
   #asks { width: 50%; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
   article pre.text { max-height: 40dvh; }
-  #bar { flex-direction: column; align-items: stretch; width: 92px; padding: 4px; border-top: 0; overflow-y: auto; }
+  #bar { flex-direction: column; align-items: stretch; width: 92px; padding: 4px; border-top: 0; overflow-y: auto; scroll-padding-top: 80px; }
   #bar button { flex: none; }
+  /* The shortcuts scroll. Stop does not. */
+  #stop { position: sticky; top: 0; z-index: 1; }
   #keyboard { margin: 0; }
   #keys { flex: none; flex-direction: column; overflow: visible; }
   body.driving:not(.lost) header { display: none; }
