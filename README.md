@@ -82,13 +82,13 @@ git clone https://github.com/dante01yoon/wingseat && cd wingseat
 wingseat doctor
 ```
 
-**2. Start the host.** It prints a link that works once. For a phone, use your Mac's Tailscale address:
+**2. Start the host.** It prints a link that works once. For a phone, use your Mac's Tailscale address, which `wingseat doctor` tells you:
 
 ```sh
 wingseat host --control --listen 100.x.y.z:7878
 ```
 
-**3. Open the link** on your phone.
+**3. Open the link** on your phone: point its camera at the QR code below the link. The code needs a terminal of about 41 columns and 22 rows.
 
 **4. Start the agent** in a different terminal app:
 
@@ -295,6 +295,7 @@ No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.m
 | `src/viewer.rs`, `src/auth.rs`, `src/tailscale.rs` | The human's channel: page, WebSocket, pairing, devices |
 | `src/agent.rs`, `src/hook.rs` | The agent's channel: socket and hook |
 | `src/awake.rs` | Keeping the Mac awake |
+| `src/qr.rs` | The pairing link as a QR code |
 | `src/launch.rs`, `src/claude.rs`, `src/codex.rs`, `src/process.rs` | Starting an agent with the gate in place, and ending it |
 | `src/card.rs`, `src/log.rs` | What an approval shows, and what is kept of it |
 | `src/doctor.rs` | `wingseat doctor` |

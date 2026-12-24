@@ -102,6 +102,13 @@ Ctrl-\ is the signal for taking back all devices because it needs no reading fro
 
 The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
 
+## The QR code
+
+The host prints the pairing link as a QR code too, if it listens on an address that a phone can reach. Nothing else changes: it is the same link, it works once, and it goes to the terminal only. There is no code in a file or a pipe, or in a window too small for all of it.
+
+- **The `qrcode` crate makes the code, we draw it.** It has no dependencies without its image features. Its own drawing for terminals uses full blocks, which leave gaps where the font does not fill the line, so we paint the background instead. Black and white are set by number, because a theme can change the colours that have names.
+- **Two squares share a character**, so that the code fits a window of 80 by 24. A font whose half block is not half a line high distorts it. We drew a terminal and gave it to Apple's Vision framework: it read the code in Menlo and Courier at normal line spacing, but not in Monaco, and in none of them at 1.2 times the spacing. No phone has tried it yet. If the camera does not find the code, use the link.
+
 ## Staying awake
 
 A Mac that falls asleep takes the agent, the host and the network with it. So the host holds a macOS power assertion for each connected `wingseat claude` or `wingseat codex`, from before the agent starts until that connection ends. `pmset -g assertions` lists it under `wingseat`.

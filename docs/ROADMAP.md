@@ -20,8 +20,7 @@ Today the promise breaks here. You have to keep the page open.
 
 | Gap | Plan | Done when |
 |---|---|---|
-| You type a long link into the phone. TailRemote shows a QR code | Show the pairing link as a QR code in the terminal. Anything that can read the terminal can still read it, so it stays single use | The first request is answered within 3 minutes of the install, in 4 of 5 tries by people who have not seen it |
-| You look up the Mac's Tailscale address yourself | Find it, and offer it. Never listen on it without being told to | `wingseat doctor` prints the exact command to run |
+| You type a long link into the phone. TailRemote shows a QR code | Built: a [QR code](DESIGN.md#the-qr-code) below the link, which stays single use. Still to do: watch people use it, with a real phone | The first request is answered within 3 minutes of the install, in 4 of 5 tries by people who have not seen it |
 
 ## 3. Control that holds up on a real phone
 
