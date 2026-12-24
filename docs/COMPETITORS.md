@@ -15,7 +15,9 @@ Newest first. Facts from public pages, with the day we read them. We ran none of
 | Hosts | Apple silicon Mac, Windows x64 | macOS, Windows, Linux |
 | Licence | AGPL-3.0 core, Apache-2.0 clients, commercial `ee/`. Never read its code | MIT |
 | Account and network | Account and an encrypted relay for hosted use. Self-hosting on Tailscale is in preview | No hub: direct, or a self-hosted relay |
-| What an approval covers, and what a timeout does | Has approvals. Coverage of an agent's own shell commands and timeout: not found | Not found |
+| Does it ask by default? | [Yes, it seems](https://aglit.ai/docs/index.md): "Team Autopilot", which skips the question for eligible requests, starts off | **No.** A new thread starts with [full access](https://github.com/goat-si/goat/blob/345e93230adafb425d93c18e5958082a7399f298/crates/goat2-host-core/src/core/commands/create.rs#L311-L328), which for Claude Code is [`BypassPermissions`](https://github.com/goat-si/goat/blob/345e93230adafb425d93c18e5958082a7399f298/crates/goat2-engine-claude/src/launch.rs#L84-L91). An approval mode can be chosen |
+| Who can say yes? | "A chat cannot approve its own request: answer it from another chat, a terminal or the Console" | Not checked |
+| No answer | Not found for tool requests | Not checked |
 
 Smaller changes:
 
@@ -25,4 +27,4 @@ Smaller changes:
 - freefall 0.3.1, Opensky 0.9.10 to 0.9.12 and DeskDive: mostly fixes. DeskDive's MCP can be registered in Claude Code and Codex. No remote screen found.
 - Stars since 2026-12-22: TailRemote 13,401 to 15,359, freefall 39,800 to 41,834, Opensky 7,325 to 7,904, DeskDive 5,248 to 5,911, RustDesk 136,948 to 137,274, QuickDesk 675 to 679.
 
-**What it means.** The combination is no longer ours alone. What we can still show, with tests, is narrower: the approval sits on the agent's own hook, everything but a clear yes is a no, and it needs no account and no relay. Whether the two above do the same is the open question.
+**What it means.** The combination is no longer ours alone. What we can still show, with tests, is narrower: the approval sits on the agent's own hook, everything but a clear yes is a no, and it needs no account and no relay. From GOAT's source (MIT) and Aglit's docs, neither promises all of that: GOAT does not ask unless told to, and Aglit lets a request be answered from another chat or a terminal. Both do far more than we do in every other respect: more hosts, native apps, more agents. We have not run either, and both change daily.
