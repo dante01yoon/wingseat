@@ -2,45 +2,63 @@
 
 Watch the AI agent working on your Mac from any browser, approve what matters, and take the mouse whenever you want.
 
-What it is strict about. The [threat model](docs/THREAT_MODEL.md) lists the tests, and what this does not protect against.
+![A phone allows one command of Claude Code with two taps, takes control, then stops the agent](docs/demo.gif)
+
+*Real Claude Code, host and hook. The phone is the iOS Simulator, tapped by a script, and a test pattern stands in for the Mac's screen. The left side is redrawn from their output. Nothing is cut or sped up.*
 
 - **It asks from the start.** Commands, edits and MCP calls wait for you. Reading files does not.
 - **Only a paired viewer can say yes.** The agent's connection has no message for it.
 - **Everything else is a no:** no answer, a lost connection, a crash, an input we cannot parse.
 - **No account, no relay, no telemetry.**
 
-This is milestone 3: one Mac, one viewer, and Claude Code or Codex. Read the [threat model](docs/THREAT_MODEL.md) before you rely on it.
+```sh
+curl -fsSL https://raw.githubusercontent.com/dante01yoon/wingseat/main/scripts/install.sh | sh
+```
+
+For Macs with Apple silicon. The build is [not notarized by Apple](#run-it).
+
+**What it does not protect against.** An allowed command is not sandboxed: it can do whatever you can. Agents that you start without `wingseat` are not gated. Reading files never asks. A phone left unlocked can approve. The [threat model](docs/THREAT_MODEL.md#what-it-does-not-protect-against) has the full list, and the tests behind the promises above. Read it before you rely on this.
+
+This is milestone 3: one Mac, one viewer, and Claude Code or Codex. The maintainer [uses AI tools](CONTRIBUTING.md#no-ai-generated-contributions) on this project, including for much of the initial code.
 
 ## Run it
 
-You need macOS 14 or later, Rust 1.91 or later, and Claude Code 2.1.332 or Codex 0.177.4 or later. The app you start the host from, such as Terminal, needs Screen Recording permission. For `--control` it also needs Accessibility.
+You need a Mac with Apple silicon, macOS 14 or later, and Claude Code 2.1.332 or Codex 0.177.4 or later. The app you start the host from, such as Terminal, needs Screen Recording permission. For `--control` it also needs Accessibility.
 
-`wingseat doctor` checks permissions, agents and hooks, and gives the exact fix for each problem.
+1. Install the latest release to `~/.local/bin`, without sudo:
 
-1. Build:
+   ```sh
+   curl -fsSL https://raw.githubusercontent.com/dante01yoon/wingseat/main/scripts/install.sh | sh
+   ```
+
+   **The build is not signed with an Apple Developer ID and not notarized**, so Apple has not checked it. macOS [still ran it](docs/DESIGN.md#release) on the Mac we tried, because it came through `curl` and not through a browser. [The script](scripts/install.sh) compares the download with its checksum, does not touch your shell's files, and leaves everything as it was if a step fails. To undo it, run `rm ~/.local/bin/wingseat`.
+
+   Or build it from source, with Rust 1.91 or later, and use `target/release/wingseat` below:
 
    ```sh
    ./scripts/build.sh
    ```
 
+   `wingseat doctor` checks permissions, agents and hooks, and gives the exact fix for each problem.
+
 2. Start the host. It prints a link that works once.
 
    ```sh
-   target/release/wingseat host             # view-only, this Mac only
-   target/release/wingseat host --control   # the viewer may take the mouse and keyboard
+   wingseat host             # view-only, this Mac only
+   wingseat host --control   # the viewer may take the mouse and keyboard
    ```
 
 3. Open the link in a browser. For a phone, listen on this Mac's Tailscale address instead:
 
    ```sh
-   target/release/wingseat host --listen 100.x.y.z:7878
+   wingseat host --listen 100.x.y.z:7878
    ```
 
 4. In a different terminal app, start the agent through Wingseat. Arguments go to the agent.
 
    ```sh
-   target/release/wingseat claude -p "clean up the build directory"
-   target/release/wingseat codex "clean up the build directory"
+   wingseat claude -p "clean up the build directory"
+   wingseat codex "clean up the build directory"
    ```
 
    For Codex, [only some arguments](docs/DESIGN.md#codex-the-same-hook-fewer-guarantees) are passed on. `resume` and `--cd` are not.
@@ -70,6 +88,7 @@ If the connection drops, the page comes back by itself. Requests that were waiti
 cargo test                       # the gate, the network checks and the real hook binary
 node --test web/*.test.js
 npm --prefix bench install
+node --test scripts/install.test.mjs   # the installer, after cargo build --release
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
 node bench/phone.mjs             # touch, typing, layout, two-tap approval, reconnecting, in a pretend iPhone
 node bench/ios.mjs               # the same and more in Safari in the iOS Simulator, with real touches and keyboards
