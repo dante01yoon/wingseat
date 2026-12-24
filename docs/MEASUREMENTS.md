@@ -36,9 +36,9 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 ## Reload
 
-`bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `64bf87d`. The same check passed again at `3561666`, with reloads of 178 to 440 ms, including Ctrl-\ in the host's terminal.
+`bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `01b3919`. The same check passed again at `3339626`, with reloads of 178 to 440 ms, including Ctrl-\ in the host's terminal.
 
-On a real iPhone, in Safari over Tailscale, two sessions ran at `3561666`. The first paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. In the second, on 2026-12-23, the user allowed one real request, and the page came back without a new link after its connection had dropped. We do not know whether a lock or a reload dropped it. The user found the controls of that build uncomfortable. The controls since then have not been on a real phone.
+On a real iPhone, in Safari over Tailscale, two sessions ran at `3339626`. The first paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. In the second, on 2026-12-23, the user allowed one real request, and the page came back without a new link after its connection had dropped. We do not know whether a lock or a reload dropped it. The user found the controls of that build uncomfortable. The controls since then have not been on a real phone.
 
 ## Approval and pause
 
@@ -79,7 +79,7 @@ The CPU figure covers the host process only. ScreenCaptureKit and VideoToolbox a
 
 ## Picture on a phone
 
-`bench/phone.mjs` gives the page the size that Safari leaves it on a 393x852 iPhone, going by the iOS 26.5 Simulator. This is how much of the phone's screen shows the Mac while you have control. "Before" is commit `2da2510` at the same sizes.
+`bench/phone.mjs` gives the page the size that Safari leaves it on a 393x852 iPhone, going by the iOS 26.5 Simulator. This is how much of the phone's screen shows the Mac while you have control. "Before" is commit `580365a` at the same sizes.
 
 | Phone | Before | Now |
 |---|---|---|
@@ -142,7 +142,7 @@ We tapped the keys of the Korean on-screen keyboard in Safari in the iOS 26.5 Si
 
 Delete inside a syllable takes the last letter off in the same way. A paste is one event with the whole text. [WebKit bug 274700](https://bugs.webkit.org/show_bug.cgi?id=274700) reports the missing composition events too. If the page empties its field, the keyboard still remembers the open syllable, and the next letter deletes a character that is not part of it.
 
-Safari also sends mouse events after a tap whose `pointerdown` was cancelled, which Chrome does not. The page at `2da2510` clicked twice for every tap because of that. It now cancels `touchstart`, and the simulator shows one click.
+Safari also sends mouse events after a tap whose `pointerdown` was cancelled, which Chrome does not. The page at `580365a` clicked twice for every tap because of that. It now cancels `touchstart`, and the simulator shows one click.
 
 `web/typing.test.js` replays the recorded events. Not seen on iOS: emoji, dictation, and autocorrect in English.
 

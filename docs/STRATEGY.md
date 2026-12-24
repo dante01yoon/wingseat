@@ -1,6 +1,6 @@
-# Wingseat (working name) strategy
+# Wingseat strategy
 
-2026-12-22. Living document. Private until the user decides to publish.
+Started 2026-12-22. A living document.
 
 ## One line
 Watch the AI agent working on your Mac from any browser, approve what matters, and take the mouse whenever you want.
