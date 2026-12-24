@@ -125,6 +125,7 @@ What the first runs found, now fixed:
 - ⌘ and a letter right after a Korean syllable did nothing, because iOS joined the letter to the syllable.
 - ⌘ without the keyboard put Paste outside the screen. A tap where it should be opened the keyboard.
 - Turning the phone while typing shrank the picture to a thumbnail, and left no Stop button.
+- A swipe past the end of a long command made Safari bounce the whole page. Allow, which has to stand still first, then ignored taps for over a second.
 
 **What this does not show.** The fingers are exact and unhurried, about 0.3 s from tap to tap, so it says nothing about comfort, speed or how often a thumb misses. Events go to the test app by process, which leaves the Mac's own mouse alone, so macOS does not choose the window under the cursor; the test app imitates that for scrolling. `bench/input.mjs` posts to the whole Mac. The picture is the test pattern. A phone's network, dictation, emoji, autocorrect and the way iOS itself suspends Safari are missing. So is a reload that comes back by itself, which needs another device on the tailnet.
 

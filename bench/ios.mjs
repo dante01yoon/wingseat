@@ -536,13 +536,17 @@ scenario("approval: read, two taps, deny", async () => {
   await press("Allow once").catch(() => {});
   assert.equal(await Promise.race([answer, sleep(500).then(() => "waiting")]), "waiting", "nothing is allowed unread");
   const text = plus(centre(await find("Let Claude use Bash?")), [0, 110]);
-  for (let i = 0; i < 12 && !(await tell("find", 'label == "Tap again to allow"')); i++) {
-    await touch([slide([text[0], text[1] + 60], [text[0], text[1] - 90], { ms: 200 })]);
+  const readOn = () => touch([slide([text[0], text[1] + 60], [text[0], text[1] - 90], { ms: 200 })]);
+  for (let i = 0; i < 12 && !(await find("Allow once")); i++) {
+    await readOn();
     await sleep(700);
-    await press("Allow once").catch(() => {});
-    await sleep(500);
   }
-  await shows("Tap again to allow");
+  // One swipe too many must not make the page bounce, because a card that moves cannot be allowed.
+  await readOn();
+  await sleep(800);
+  await press("Allow once");
+  await shows("Tap again to allow", 2000);
+  await sleep(600);
   assert.equal(await Promise.race([answer, sleep(200).then(() => "waiting")]), "waiting", "one tap allows nothing");
   await press("Tap again to allow");
   assert.equal(await answer, "ran");

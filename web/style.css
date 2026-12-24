@@ -9,6 +9,8 @@
   --danger: #d9534f;
   --human: #e0a030;
   font: 15px/1.45 system-ui, sans-serif;
+  /* Or Safari bounces the whole page after a swipe past the end of a text, and Allow waits for that. */
+  overscroll-behavior: none;
 }
 
 * { box-sizing: border-box; margin: 0; }
