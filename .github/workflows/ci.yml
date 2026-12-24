@@ -25,6 +25,7 @@ jobs:
       - run: cargo test --locked
       - run: node --test web/*.test.js
       - run: cargo build --locked --release
+      - run: node --test scripts/install.test.mjs
       - name: The option for bench/ios.mjs is not in a release
         run: |
           said=$(target/release/wingseat host --control-only 1 2>&1) && exit 1

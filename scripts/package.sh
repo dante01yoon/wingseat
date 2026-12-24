@@ -20,6 +20,7 @@ trap 'security delete-keychain "$keychain" 2>/dev/null || true; rm -rf "$work"' 
 case $present in
 0) name=$name-unsigned ;;
 5)
+  # install.sh asks for the unsigned name, and says that the build is not notarized. Change both.
   # Its own keychain, so the login keychain stays as it is.
   password=$(openssl rand -hex 32)
   base64 -d <<<"$CERTIFICATE" >"$work/certificate.p12"
