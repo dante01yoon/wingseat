@@ -12,25 +12,45 @@
       <p id="state" role="status">Connecting…</p>
       <p id="latency" title="From the Mac capturing a frame to this browser showing it"></p>
       <button id="session" type="button" hidden>Session</button>
-      <button id="turn" type="button" hidden></button>
-      <button id="stop" type="button" class="danger" hidden>Stop session</button>
     </header>
     <main>
       <div id="stage">
         <video id="screen" autoplay muted playsinline aria-label="Live screen of the Mac"></video>
+        <svg id="pointer" viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1v18l4.6-4.4 3 7 3.2-1.4-3-6.8H15z" /></svg>
+        <p id="hint" aria-live="polite"></p>
+        <textarea id="typing" rows="1" tabindex="-1" aria-label="Types on the Mac"
+          autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+        <input id="spare" tabindex="-1" aria-hidden="true" />
       </div>
       <section id="asks" aria-label="Waiting for your approval" aria-live="assertive"></section>
     </main>
-    <div id="keys" role="toolbar" aria-label="Keys">
-      <button id="keyboard" type="button">Keyboard</button>
-      <button type="button" data-key="Escape">esc</button>
-      <button type="button" data-key="Tab">tab</button>
-      <button type="button" data-key="ArrowLeft" aria-label="Left">←</button>
-      <button type="button" data-key="ArrowDown" aria-label="Down">↓</button>
-      <button type="button" data-key="ArrowUp" aria-label="Up">↑</button>
-      <button type="button" data-key="ArrowRight" aria-label="Right">→</button>
-      <textarea id="typing" rows="1" tabindex="-1" aria-label="Types on the Mac"
-        autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+    <div id="bar">
+      <button id="stop" type="button" class="danger" hidden>Stop</button>
+      <button id="turn" type="button" hidden></button>
+      <button id="direct" type="button" aria-pressed="false">Touch</button>
+      <div id="keys" role="toolbar" aria-label="Keys">
+        <button type="button" data-hold="MetaLeft" aria-label="Command" aria-pressed="false">⌘</button>
+        <span class="shortcuts">
+          <button type="button" data-key="KeyC">Copy</button>
+          <button type="button" data-key="KeyV">Paste</button>
+          <button type="button" data-key="KeyZ">Undo</button>
+          <button type="button" data-key="KeyX">Cut</button>
+          <button type="button" data-key="KeyA">All</button>
+          <button type="button" data-key="Tab">Last app</button>
+        </span>
+        <span class="others">
+          <button type="button" data-hold="ShiftLeft" aria-label="Shift" aria-pressed="false">⇧</button>
+          <button type="button" data-hold="AltLeft" aria-label="Option" aria-pressed="false">⌥</button>
+          <button type="button" data-hold="ControlLeft" aria-label="Control" aria-pressed="false">⌃</button>
+          <button type="button" data-key="Escape">esc</button>
+          <button type="button" data-key="Tab">tab</button>
+          <button type="button" data-key="ArrowLeft" aria-label="Left">←</button>
+          <button type="button" data-key="ArrowDown" aria-label="Down">↓</button>
+          <button type="button" data-key="ArrowUp" aria-label="Up">↑</button>
+          <button type="button" data-key="ArrowRight" aria-label="Right">→</button>
+        </span>
+      </div>
+      <button id="keyboard" type="button">Type</button>
     </div>
     <dialog id="details" aria-label="Session">
       <h2>Paired devices</h2>
@@ -40,7 +60,7 @@
       <h2>What the agent asked for</h2>
       <p>This session's last 100 entries, newest first. The Mac keeps them in actions.jsonl.</p>
       <ol id="actions"></ol>
-      <form method="dialog"><button>Close</button></form>
+      <form method="dialog"><button id="close" autofocus>Close</button></form>
     </dialog>
     <template id="ask">
       <article>

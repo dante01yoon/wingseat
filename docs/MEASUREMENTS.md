@@ -38,7 +38,7 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 `bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `64bf87d`. The same check passed again at `3561666`, with reloads of 178 to 440 ms, including Ctrl-\ in the host's terminal.
 
-On a real iPhone, in Safari over Tailscale, one session at `3561666` paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. Coming back, reloading, locking the phone and allowing a request have not been checked there yet.
+On a real iPhone, in Safari over Tailscale, two sessions ran at `3561666`. The first paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. In the second, on 2026-12-23, the user allowed one real request, and the page came back without a new link after its connection had dropped. We do not know whether a lock or a reload dropped it. The user found the controls of that build uncomfortable. The controls since then have not been on a real phone.
 
 ## Approval and pause
 
@@ -77,6 +77,75 @@ One message from the page can hold 64 KB. Typing that much took 0.21 seconds as 
 
 The CPU figure covers the host process only. ScreenCaptureKit and VideoToolbox also work in system processes that it leaves out. We did not measure full-screen video or fast scrolling.
 
+## Picture on a phone
+
+`bench/phone.mjs` gives the page the size that Safari leaves it on a 393x852 iPhone, going by the iOS 26.5 Simulator. This is how much of the phone's screen shows the Mac while you have control. "Before" is commit `2da2510` at the same sizes.
+
+| Phone | Before | Now |
+|---|---|---|
+| Upright | 25.9 % | **68.8 %** |
+| Upright, keyboard open | 17.8 % | **39.6 %** |
+| On its side | 15.8 % | **57.2 %** |
+| On its side, keyboard open | 0 % | 14.5 %, and Stop |
+
+The height in the last row, 75 px, is an estimate. With a tab bar, the simulator left only 32.
+
+More picture also means less of the Mac at a time: it now starts filled instead of whole. Pinch out to see all of it.
+
+## The phone page in the iOS Simulator
+
+**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived.
+
+| What | Pointer | Touch |
+|---|---|---|
+| Click a 160x22 px menu item: one click, on it | passes | passes |
+| Put the caret into a word | passes | passes |
+| Double click: exactly one | passes | passes |
+| Right click | passes | passes |
+| Select a line, copy it and paste it with ⌘ | passes | passes |
+| Scroll a list | passes | passes |
+| Drag a file into a folder | passes | passes |
+
+These pass too, once each per run:
+
+- Typing, in pointer mode only. "안녕하세요 단테입니다", "값진 닭볶음탕 괜찮아" and "한글 English 123" arrive as typed, on three lines. Then 123 is deleted.
+- Delete inside a syllable, at once and after a pause. ⌘ with a letter right after an open syllable.
+- Turning the phone, with and without the keyboard.
+- Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two. Its first tap pauses the host also over the open Session, and on the side with ⌘ waiting or the keyboard open.
+- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is refused. The page then comes back by itself with a picture.
+- A reload. On the same Mac it needs a new link, as intended.
+
+The simulator lets a page in the background go on, so the script stops Safari's page process for that time.
+
+**Request to card and back.** 100 rounds per run, with a debug build. Over all runs so far, some of them on a busy Mac: 17 ms p50, 17 to 33 ms p95, and 277 ms for the slowest. That covers starting the hook process, drawing the card, answering Deny and the end of the process. There is no network in it.
+
+What the first runs found, now fixed:
+
+- In Touch mode a scroll went to the place where the cursor had been, not to the finger.
+- ⌘ and a letter right after a Korean syllable did nothing, because iOS joined the letter to the syllable.
+- ⌘ without the keyboard put Paste outside the screen. A tap where it should be opened the keyboard.
+- Turning the phone while typing shrank the picture to a thumbnail, and left no Stop button.
+- A swipe past the end of a long command made Safari bounce the whole page. Allow, which has to stand still first, then ignored taps for over a second.
+
+**What this does not show.** The fingers are exact and unhurried, about 0.3 s from tap to tap, so it says nothing about comfort, speed or how often a thumb misses. Events go to the test app by process, which leaves the Mac's own mouse alone, so macOS does not choose the window under the cursor; the test app imitates that for scrolling. `bench/input.mjs` posts to the whole Mac. The picture is the test pattern. A phone's network, dictation, emoji, autocorrect and the way iOS itself suspends Safari are missing. So is a reload that comes back by itself, which needs another device on the tailnet.
+
+## Hangul on iOS
+
+We tapped the keys of the Korean on-screen keyboard in Safari in the iOS 26.5 Simulator and recorded the page's events. 하나 arrived like this, without any composition event:
+
+| Key | Events | Field |
+|---|---|---|
+| ㅎ | insert ㅎ | ㅎ |
+| ㅏ | delete, insert 하 | 하 |
+| ㄴ | delete, insert 한 | 한 |
+| ㅏ | delete, insert 하나 | 하나 |
+
+Delete inside a syllable takes the last letter off in the same way. A paste is one event with the whole text. [WebKit bug 274700](https://bugs.webkit.org/show_bug.cgi?id=274700) reports the missing composition events too. If the page empties its field, the keyboard still remembers the open syllable, and the next letter deletes a character that is not part of it.
+
+Safari also sends mouse events after a tap whose `pointerdown` was cancelled, which Chrome does not. The page at `2da2510` clicked twice for every tap because of that. It now cancels `touchstart`, and the simulator shows one click.
+
+`web/typing.test.js` replays the recorded events. Not seen on iOS: emoji, dictation, and autocorrect in English.
+
 ## Text on an iPhone
 
 We rendered the page at iPhone size (393x852 points, 3x) in desktop Chrome and looked at the test pattern.
@@ -88,4 +157,4 @@ We rendered the page at iPhone size (393x852 points, 3x) in desktop Chrome and l
 | 16 px | 3.3 pt | 4.9 pt |
 | 26 px | 5.3 pt | 8.0 pt |
 
-The encoder is not the limit. Every size down to 11 px, Hangul included, came through without visible artefacts. The physical size is the limit. With the whole 1080p screen in view, editor text is too small to read comfortably, so you have to pinch to zoom. The approval card is separate from the video and uses 13 pt text.
+The encoder is not the limit. Every size down to 11 px, Hangul included, came through without visible artefacts. The physical size is the limit. With the whole 1080p screen in view, editor text is too small to read comfortably, so the page starts zoomed in once you have control. The approval card is separate from the video and uses 13 pt text.

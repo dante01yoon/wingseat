@@ -1,6 +1,6 @@
 # Design
 
-Why Wingseat has the shape it has, up to milestone 2. Two independent designs and a spike came before milestone 0. This is what survived.
+Why Wingseat has the shape it has, up to milestone 3. Two independent designs and a spike came before milestone 0. This is what survived.
 
 ## Three processes, two channels
 
@@ -102,9 +102,29 @@ Ctrl-\ is the signal for taking back all devices because it needs no reading fro
 
 The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
 
-## Touch
+## Phone
 
-One finger is the mouse and two fingers are the view. Tap clicks, swipe scrolls, hold and move drags, hold and let go right-clicks, pinch zooms. We send text from an on-screen keyboard as text, because those keyboards do not report keys. The Mac then types it whatever its keyboard layout is.
+The first real iPhone session worked and was uncomfortable. A finger covers what it points at, and a menu item is under 5 pt high when the whole Mac is in view. With the keyboard open, the picture had less than a fifth of the screen.
+
+**The finger moves a pointer.** It works like the trackpad of a MacBook: slide anywhere to move, tap to click where the pointer is, tap and slide to drag, two fingers to scroll, a two-finger tap to right-click, pinch to zoom. A slow finger moves the pointer less than its own way and a quick one up to four times as far. The pointer is always drawn, and the picture follows it at the edges. Scrolling runs out after the fingers let go.
+
+**Touch** in the bar switches to the other way with one tap: tap to click there, swipe to scroll, hold and slide to drag, hold and let go to right-click, two fingers to move and zoom the picture. [Screens](https://help.edovia.com/en/screens-5/features/cursor-control-modes-and-other-gestures), [Jump Desktop](https://support.jumpdesktop.com/hc/en-us/articles/216423503-Getting-Started-Jump-Desktop-Controls-and-Gesture-Reference), [Microsoft](https://techcommunity.microsoft.com/t5/security-compliance-and-identity/gesture-list-for-the-touch-and-mouse-pointer-input-modes-for-the/ba-p/248596) and [RustDesk](https://rustdesk.com/docs/en/manual/mobile/) offer the same two.
+
+**The pointer is the default.** At the zoom you start with, a 22 px menu item is about 13 pt high on the phone, and Apple asks for 44. By direct touch you have to zoom in first, hit it, and zoom out again. The pointer goes there without covering it, and corrects itself before the click. A simulated thumb, with the error that [a study](https://research.google.com/pubs/archive/41645.pdf) measured, missed small targets by direct touch and not with the pointer. Direct touch was quicker for dragging something large. With exact fingers, [both do every task](MEASUREMENTS.md#the-phone-page-in-the-ios-simulator). None of this says how either feels in a hand.
+
+**The page does not remember the choice** beyond its own life. It would need the browser's storage, which the page [uses only for the way back](THREAT_MODEL.md#coming-back-without-a-new-link), and not at all on the Mac itself. Changing it costs one tap.
+
+**The view follows the pointer, not the text cursor.** While you type, the picture is large enough to read around the last place you pointed at. The Accessibility API could tell where the text cursor is, but many apps do not answer, so we would need this anyway.
+
+**The picture gets the screen.** What you need with one thumb is in one row at the bottom, or beside the picture when the phone lies on its side. With the keyboard open, only a key row stays: Stop, the four modifiers, esc, tab and arrows. The typed text shows over the lower edge of the picture. On its side, the phone has room for only Stop beside the strip of picture. There are no settings.
+
+**Requests wait out of sight while you have control.** The agent is paused then, and the button says how many wait: "Hand back (2 waiting)". The cards come back when you hand back, and only then can you deny one on a phone. Routine requests, such as reading a file, need no approval: those held during the pause go through on Hand back, without a question.
+
+**Modifiers wait for one key.** Tap ⌘, then a key, a shortcut such as Copy, or a place on the picture. The next key does not have it any more. While ⌘ waits, the shortcuts take the place of the other buttons, and only Stop stays. Tapping a modifier also ends the open Korean syllable, or iOS would join the shortcut's letter to it.
+
+**Typing compares the text field before and after**, whatever events led there. Safari on iOS reports no composition for Hangul: it deletes the syllable and inserts the new one for each letter ([what we saw](MEASUREMENTS.md#hangul-on-ios)). We hold back the syllable that is still open, for up to 0.6 s, so that the Mac gets finished ones. We send text as text, not as keys, and the Mac types it whatever its keyboard layout is. A click also moves the focus to a second field and back, because otherwise iOS goes on with the old syllable at the new place.
+
+**Stop takes two taps, and the first one already works.** It pauses the agent, like Take control, as soon as the host has carried out the input sent before it. That is at once, except after [a long paste](THREAT_MODEL.md#what-it-does-not-protect-against). The second, 0.4 to 5 s later, kills the agent. A quicker one is taken for a double tap and does nothing. So a hurried tap is never wasted, and a stray one can be undone. The page asks for the pause even if the agent seems paused, because a tap on Hand back may still be on its way. A command that is already running goes on until the second tap. Stop does not scroll away with the shortcuts, and moves into the Session dialog while that is open.
 
 Allow takes two taps rather than a long press. That works with a keyboard and a screen reader, and a double tap is too quick to count.
 
@@ -129,7 +149,8 @@ Releases are built for Apple silicon only, because we have no Intel Mac to test 
 ## Known limits
 
 - One viewer, the main display, no audio.
-- Touch was tested in desktop Chrome pretending to be a phone, not yet on a real one. The on-screen keyboard has no Command, Control or Option.
+- The phone page [was tested](MEASUREMENTS.md#the-phone-page-in-the-ios-simulator) in the iOS Simulator and in desktop Chrome pretending to be a phone. Its present controls have not been on a real phone. Dictation and emoji have not run on iOS at all.
+- With the phone on its side and its keyboard open, only a strip of the picture and Stop are left, without the key row. Turn the phone upright for shortcuts.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
 - Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.

@@ -51,21 +51,16 @@ export const heading = ({ vendor, purpose, tool }) =>
  * @returns {[number, number] | null}
  */
 export function screenPoint(box, video, pointer) {
-  const scale = Math.min(box.width / video.width, box.height / video.height);
-  const [width, height] = [video.width * scale, video.height * scale];
-  const x = (pointer.x - box.left - (box.width - width) / 2) / width;
-  const y = (pointer.y - box.top - (box.height - height) / 2) / height;
+  const [x, y] = fraction(box, video, pointer);
   return x >= 0 && x <= 1 && y >= 0 && y <= 1 ? [x, y] : null;
 }
 
 /** The nearest point that is on the Mac's screen, for a release that happened beside it. */
-export function nearestPoint(box, video, { x, y }) {
-  const scale = Math.min(box.width / video.width, box.height / video.height);
-  const along = (at, start, length, shown) => Math.min(1, Math.max(0, (at - start - (length - shown) / 2) / shown));
-  return [
-    along(x, box.left, box.width, video.width * scale),
-    along(y, box.top, box.height, video.height * scale),
-  ];
+export const nearestPoint = (box, video, pointer) => fraction(box, video, pointer).map((along) => clamp(along, 0, 1));
+
+function fraction(box, video, { x, y }) {
+  const picture = fit(box, video);
+  return [(x - box.left - picture.x) / picture.width, (y - box.top - picture.y) / picture.height];
 }
 
 /** How long to believe in a connection that has gone quiet. */
@@ -95,26 +90,77 @@ export class Patience {
 export const WHOLE = { scale: 1, x: 0, y: 0 };
 const MAX_ZOOM = 8;
 
+/** Where the video is drawn in its element at scale 1. @returns {{x: number, y: number, width: number, height: number}} */
+export function fit(box, video) {
+  const scale = Math.min(box.width / video.width, box.height / video.height);
+  const [width, height] = [video.width * scale, video.height * scale];
+  return { x: (box.width - width) / 2, y: (box.height - height) / 2, width, height };
+}
+
+const clamp = (value, low, high) => Math.min(high, Math.max(low, value));
+
+/** Moves the picture so that it leaves no gap it could fill, and is centred where it cannot. */
+function settle({ scale, x, y }, box, picture) {
+  const along = (offset, length, start, size) => {
+    const [from, long] = [start * scale, size * scale];
+    return long <= length ? (length - long) / 2 - from : clamp(offset, length - long - from, 0 - from);
+  };
+  return {
+    scale,
+    x: along(x, box.width, picture.x, picture.width),
+    y: along(y, box.height, picture.y, picture.height),
+  };
+}
+
 /**
- * Moves and zooms the picture so that it follows the fingers, without leaving gaps at the edges.
- * Positions are relative to the picture's place on the page.
+ * Moves and zooms the picture so that it follows the fingers. Positions are relative to the box.
  * @param {{scale: number, x: number, y: number}} view
  * @param {{width: number, height: number}} box
+ * @param {{x: number, y: number, width: number, height: number}} picture from `fit`
  * @param {{x: number, y: number}[]} from one or two fingers
  * @param {{x: number, y: number}[]} to the same fingers now
  */
-export function follow(view, box, from, to) {
-  const middle = (points) => ({
-    x: points.reduce((sum, { x }) => sum + x, 0) / points.length,
-    y: points.reduce((sum, { y }) => sum + y, 0) / points.length,
-  });
+export function follow(view, box, picture, from, to) {
   const spread = ([a, b]) => (b ? Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)) : 1);
   const [start, end] = [middle(from), middle(to)];
-  const scale = Math.min(MAX_ZOOM, Math.max(1, (view.scale * spread(to)) / spread(from)));
-  const place = (at, was, offset, length) =>
-    Math.min(0, Math.max(length * (1 - scale), at - ((was - offset) * scale) / view.scale));
-  return { scale, x: place(end.x, start.x, view.x, box.width), y: place(end.y, start.y, view.y, box.height) };
+  const scale = clamp((view.scale * spread(to)) / spread(from), 1, MAX_ZOOM);
+  const place = (at, was, offset) => at - ((was - offset) * scale) / view.scale;
+  return settle({ scale, x: place(end.x, start.x, view.x), y: place(end.y, start.y, view.y) }, box, picture);
 }
+
+export const middle = (points) => ({
+  x: points.reduce((sum, { x }) => sum + x, 0) / points.length,
+  y: points.reduce((sum, { y }) => sum + y, 0) / points.length,
+});
+
+/** Where a point of the Mac's screen, given as fractions, is in the box. */
+export const project = (view, picture, [x, y]) => ({
+  x: view.x + (picture.x + x * picture.width) * view.scale,
+  y: view.y + (picture.y + y * picture.height) * view.scale,
+});
+
+/** Zooms so that the point is in the middle, as far as the picture's edges allow. */
+export function centre(box, picture, scale, at) {
+  const { x, y } = project({ scale, x: 0, y: 0 }, picture, at);
+  return settle({ scale, x: box.width / 2 - x, y: box.height / 2 - y }, box, picture);
+}
+
+/** The smallest zoom without black bars. */
+export const cover = (box, picture) => clamp(Math.max(box.width / picture.width, box.height / picture.height), 1, MAX_ZOOM);
+
+/** Moves the picture just enough to keep the point away from the edges of the box. */
+export function keepInView(view, box, picture, at, margin) {
+  const { x, y } = project(view, picture, at);
+  const into = (position, length) => clamp(position, Math.min(margin, length / 2), Math.max(length - margin, length / 2));
+  return settle({ scale: view.scale, x: view.x + into(x, box.width) - x, y: view.y + into(y, box.height) - y }, box, picture);
+}
+
+/**
+ * How far the pointer moves for each pixel of the finger. Slow is finer than the finger, fast
+ * crosses the screen in one stroke.
+ * @param {number} speed of the finger, in px per ms
+ */
+export const gain = (speed) => clamp(0.6 + (speed - 0.1) * 5, 0.6, 4);
 
 /** Estimates how far the Mac's clock is ahead of ours, trusting the fastest round trip. */
 export class Clock {

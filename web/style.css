@@ -9,33 +9,29 @@
   --danger: #d9534f;
   --human: #e0a030;
   font: 15px/1.45 system-ui, sans-serif;
+  /* Or Safari bounces the whole page after a swipe past the end of a text, and Allow waits for that. */
+  overscroll-behavior: none;
 }
 
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 
 body {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid: "head bar" auto "main main" minmax(0, 1fr) / 1fr auto;
   height: 100dvh;
   padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
   background: var(--bg);
   color: var(--text);
 }
 
-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--line);
-}
+header { grid-area: head; display: flex; align-items: center; gap: 12px; min-width: 0; padding: 8px 12px; }
 #state { font-weight: 600; margin-right: auto; }
-#latency { color: var(--muted); font-variant-numeric: tabular-nums; }
+#latency { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-main { display: flex; flex: 1; min-height: 0; }
+main { grid-area: main; display: flex; min-height: 0; border-top: 1px solid var(--line); }
 
-#stage { flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #000; touch-action: none; }
+#stage { position: relative; flex: 1; min-width: 0; min-height: 0; overflow: hidden; background: #000; touch-action: none; user-select: none; -webkit-user-select: none; }
 #screen {
   display: block;
   transform-origin: 0 0;
@@ -44,14 +40,37 @@ main { display: flex; flex: 1; min-height: 0; }
   object-fit: contain;
 }
 #screen.lost { opacity: 0.25; }
-body.human #stage { outline: 2px solid var(--human); outline-offset: -2px; }
+/* Over the picture, which may fill the stage. */
+#stage::after { content: ""; position: absolute; inset: 0; pointer-events: none; }
+body.human #stage::after { border: 2px solid var(--human); }
 body.driving #screen { cursor: none; }
 
-/* Only where there may be no real keyboard. */
-#keys { display: none; gap: 6px; padding: 6px 12px; border-top: 1px solid var(--line); overflow-x: auto; }
-@media (any-pointer: coarse) { body.driving #keys { display: flex; } }
-/* Off to the side but focusable. 16px keeps iOS from zooming in. */
-#typing { position: fixed; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
+#bar { grid-area: bar; display: flex; align-items: center; gap: 6px; padding: 6px 12px; min-width: 0; }
+
+/* Only where there may be no real mouse and keyboard. */
+#keys, #keyboard, #direct, #pointer, #typing, #spare, #hint { display: none; }
+@media (any-pointer: coarse) {
+  body.driving :is(#keyboard, #direct, #pointer, #typing, #spare, #hint) { display: block; }
+  body.driving #keys { display: flex; }
+}
+#keys { gap: 4px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+#keys button, #direct, #keyboard { flex: none; min-width: 44px; padding: 0 8px; }
+/* Command brings its shortcuts. The rest is for typing. */
+#keys span { display: none; }
+body.typing #keys:not(.command) .others, #keys.command .shortcuts { display: contents; }
+
+#pointer { position: absolute; left: 0; top: 0; width: 26px; height: 26px; margin: -1px; fill: #fff; stroke: #000; stroke-width: 1.5; pointer-events: none; overflow: visible; filter: drop-shadow(0 1px 2px #000a); }
+#stage.dragging #pointer { fill: var(--human); }
+
+/* Shows what is being typed. 16px keeps iOS from zooming in. Touches go through to the picture. */
+#typing {
+  position: absolute; left: 8px; right: 8px; bottom: 6px; width: calc(100% - 16px); height: 30px; padding: 2px 10px;
+  border: 0; border-radius: 8px; background: #000c; color: #fff; font: 16px/26px system-ui, sans-serif;
+  opacity: 0; pointer-events: none; resize: none; overflow: hidden;
+}
+body.typing #typing { opacity: 1; outline: none; }
+#spare { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; pointer-events: none; }
+#hint { position: absolute; left: 12px; right: 12px; bottom: 12px; padding: 8px 12px; border-radius: 8px; background: #000c; text-align: center; pointer-events: none; }
 
 dialog { width: min(480px, 92vw); margin: auto; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--text); }
 dialog::backdrop { background: #000a; }
@@ -66,7 +85,7 @@ dialog { max-height: 86dvh; overflow-y: auto; }
 #actions code { direction: ltr; unicode-bidi: bidi-override; }
 #actions .allowed { color: #7fd6ae; }
 #actions .denied { color: #ff9a96; }
-dialog form { position: sticky; bottom: 0; margin-top: 12px; text-align: right; }
+dialog form { position: sticky; bottom: -16px; display: flex; flex-direction: row-reverse; justify-content: space-between; margin: 4px 0 -16px; padding: 8px 0 16px; background: var(--panel); }
 
 #asks { overflow-y: auto; width: min(400px, 40vw); padding: 12px; border-left: 1px solid var(--line); }
 #asks:empty { display: none; }
@@ -98,7 +117,8 @@ article pre.details { max-height: 20dvh; background: none; padding: 0; color: va
 mark { margin: 0 1px; padding: 0 3px; border-radius: 3px; background: var(--danger); color: #fff; font-size: 0.8em; }
 article .size, article .where, article .clock { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 article footer { display: flex; gap: 8px; margin-top: 12px; }
-article footer button { flex: 1; }
+/* The size must not depend on the label, or a new label would count as a move and take back the first tap. */
+article footer button { flex: 1; min-width: 0; padding: 0 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 
 button {
   min-height: 44px;
@@ -115,12 +135,48 @@ button:disabled { opacity: 0.45; cursor: default; }
 button:focus-visible { outline: 2px solid #7ab8ff; outline-offset: 2px; }
 button.allow { background: var(--allow); border-color: var(--allow); color: #04130c; }
 button.allow.confirm { background: var(--human); border-color: var(--human); }
+button[aria-pressed="true"] { background: var(--human); border-color: var(--human); color: #04130c; }
+button.danger.confirm { background: var(--danger); color: #fff; }
 button.danger { border-color: var(--danger); color: #ff9a96; }
 
-@media (max-width: 720px) {
+/* A phone. */
+@media (max-width: 720px), (max-height: 500px) {
+  body { grid: "head" auto "main" minmax(0, 1fr) "bar" auto / minmax(0, 1fr); }
   main { flex-direction: column; }
+  header { padding: 4px 8px; }
+  #state { min-width: 0; font-size: 14px; }
+  #bar { gap: 4px; padding: 4px 6px; border-top: 1px solid var(--line); }
+  #bar button { padding: 0 8px; }
+  #bar :is(#stop, #turn) { flex: none; }
+  #keyboard { margin-left: auto; }
   /* The question matters more than the picture. */
   #asks { width: 100%; max-height: 72%; border-left: 0; border-top: 1px solid var(--line); }
   article pre.text { max-height: 26dvh; }
-  header { flex-wrap: wrap; }
+  /* Nothing can be allowed now, and the button to hand back says how many wait. */
+  body.driving #asks { display: none; }
+  body.typing :is(header, #turn, #direct, #keyboard, #hint) { display: none; }
+  /* Room for all the shortcuts, or Paste is out of sight. */
+  body.driving #bar:has(.command) :is(#turn, #direct, #keyboard) { display: none; }
+}
+
+/* On its side. The buttons go beside the picture, where there is room. */
+@media (max-height: 500px) and (min-width: 560px) {
+  body { grid: "head bar" auto "main bar" minmax(0, 1fr) / minmax(0, 1fr) auto; }
+  main { flex-direction: row; }
+  #asks { width: 50%; max-height: none; border-top: 0; border-left: 1px solid var(--line); }
+  article pre.text { max-height: 40dvh; }
+  #bar { flex-direction: column; align-items: stretch; width: 92px; padding: 4px; border-top: 0; overflow-y: auto; scroll-padding-top: 80px; }
+  #bar button { flex: none; }
+  /* The shortcuts scroll. Stop does not. */
+  #stop { position: sticky; top: 0; z-index: 1; }
+  #keyboard { margin: 0; }
+  #keys { flex: none; flex-direction: column; overflow: visible; }
+  body.driving:not(.lost) header { display: none; }
+}
+/* The keyboard on its side leaves a strip, which is for the line being written. And for Stop. */
+@media (max-height: 500px) and (min-width: 560px) {
+  body.typing #bar { flex-direction: row; padding: 0 4px; }
+  body.typing #bar #stop { flex: 1; min-height: 0; padding: 0 4px; }
+  body.typing #bar #keys { display: none; }
+  body.typing #typing { opacity: 0; }
 }

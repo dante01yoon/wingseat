@@ -2,14 +2,20 @@ import { Card, show } from "./cards.js";
 import { Connection } from "./connection.js";
 import { forwardInput } from "./input.js";
 import { percentile, reloadNote, replacedNote } from "./pure.js";
-import { forwardTouch, forwardTyping } from "./touch.js";
+import { forwardTouch } from "./touch.js";
+import { Modifiers, Typing } from "./typing.js";
 import { ScreenVideo } from "./video.js";
+import { View } from "./view.js";
 
 const LATENCY_WINDOW = 120;
+/** The second tap on Stop must not be part of the first, and must come before the first is forgotten. */
+const STOP_AGAIN_MS = 400;
+const STOP_FORGET_MS = 5000;
+const HINT_MS = 6000;
 
 const $ = (id) => document.getElementById(id);
-const [state, latency, turn, stop, session, screen, asks, typing, details] =
-  ["state", "latency", "turn", "stop", "session", "screen", "asks", "typing", "details"].map($);
+const [state, latency, turn, stop, session, screen, asks, details, direct, hint] =
+  ["state", "latency", "turn", "stop", "session", "screen", "asks", "details", "direct", "hint"].map($);
 
 let status = null;
 let device = null;
@@ -65,6 +71,7 @@ function showPictureLost(reason) {
   if (isOver) return;
   pictureLost = reason;
   screen.classList.toggle("lost", reason !== null);
+  document.body.classList.toggle("lost", reason !== null);
   latency.textContent = reason === null ? "" : `No live picture: ${reason}`;
 }
 
@@ -77,7 +84,9 @@ function clear() {
   asks.replaceChildren();
   details.close();
   turn.hidden = stop.hidden = session.hidden = true;
-  document.body.classList.remove("human", "driving");
+  document.body.classList.remove("human");
+  showDriving();
+  forgetStop();
 }
 
 /** The first reason wins. */
@@ -94,11 +103,12 @@ function render(next) {
   status = next;
   const isHuman = status.turn === "human";
   document.body.classList.toggle("human", isHuman);
-  document.body.classList.toggle("driving", isDriving());
+  showDriving();
   state.textContent = isHuman
-    ? status.can_control ? "You have control. The agent is paused." : "The agent is paused."
+    ? status.can_control ? "You have control, agent paused." : "The agent is paused."
     : status.asks.length ? "The agent is waiting for you." : "Watching. The agent may act.";
-  turn.textContent = isHuman ? "Hand back to agent" : status.can_control ? "Take control" : "Pause agent";
+  const waiting = isHuman && status.asks.length ? ` (${status.asks.length} waiting)` : "";
+  turn.textContent = isHuman ? `Hand back${waiting}` : status.can_control ? "Take control" : "Pause agent";
   turn.hidden = stop.hidden = session.hidden = false;
   renderAsks(isHuman);
   if (details.open) connection.send("session");
@@ -120,8 +130,16 @@ function renderAsks(isHuman) {
     }
     cards.get(ask.id).update(performance.now() + ask.expires_in_ms, isHuman);
   }
+  if (!isWatchingPlaces) watchPlaces();
 }
 setInterval(() => cards.forEach((card) => card.tick()), 1000);
+let isWatchingPlaces = false;
+/** In every frame, for as long as there are cards. */
+function watchPlaces() {
+  cards.forEach((card) => card.isInPlace());
+  isWatchingPlaces = cards.size > 0;
+  if (isWatchingPlaces) requestAnimationFrame(watchPlaces);
+}
 
 const OUTCOMES = { asked: "Asked", allowed: "Allowed", denied: "Denied", withdrawn: "Withdrawn" };
 
@@ -151,28 +169,111 @@ function showSession({ devices, actions }) {
 }
 
 turn.onclick = () => {
-  connection.send(status?.turn === "human" ? "hand_back" : "take_over");
+  const isHuman = status?.turn === "human";
+  connection.send(isHuman ? "hand_back" : "take_over");
+  // The next tap on Stop has to pause the agent again.
+  if (isHuman) forgetStop();
   turn.blur();
 };
-stop.onclick = () => connection.send("stop");
+
+/** When Stop was first tapped, if a second tap would end the session. */
+let stopTapped = null;
+let stopTimer;
+function forgetStop() {
+  clearTimeout(stopTimer);
+  stopTapped = null;
+  stop.textContent = "Stop";
+  stop.classList.remove("confirm");
+}
+/** The first tap pauses the agent, which is quick and can be undone. The second ends everything. */
+stop.onclick = ({ timeStamp }) => {
+  if (stopTapped !== null) {
+    if (timeStamp - stopTapped > STOP_AGAIN_MS) connection.send("stop");
+    return;
+  }
+  // Also if the agent seems paused: a tap on Hand back may be on its way.
+  connection.send("take_over");
+  stopTapped = timeStamp;
+  stop.textContent = "Tap again to end";
+  stop.classList.add("confirm");
+  stopTimer = setTimeout(forgetStop, STOP_FORGET_MS);
+};
 session.onclick = () => {
   connection.send("session");
   details.showModal();
+  // Nothing outside an open dialog can be tapped.
+  $("close").after(stop);
 };
+details.onclose = () => $("bar").prepend(stop);
 
 const sendInput = (event) => connection.send("input", { event });
 forwardInput(screen, isDriving, sendInput);
-forwardTouch($("stage"), screen, isDriving, sendInput);
-const press = forwardTyping(typing, sendInput);
-$("keyboard").onclick = () => typing.focus();
-for (const key of document.querySelectorAll("[data-key]")) {
+
+const view = new View($("stage"), screen, $("pointer"));
+const modifiers = new Modifiers(sendInput, (armed) => {
+  $("keys").classList.toggle("command", armed.has("MetaLeft"));
+  for (const key of document.querySelectorAll("[data-hold]")) key.ariaPressed = armed.has(key.dataset.hold);
+});
+const typing = new Typing($("typing"), $("spare"), modifiers, (isOpen) => {
+  document.body.classList.toggle("typing", isOpen);
+  isOpen ? view.startTyping() : view.stopTyping();
+});
+const hand = forwardTouch($("stage"), view, isDriving, (event) => {
+  // A click may move the Mac's text cursor.
+  if (event.down) typing.renew();
+  modifiers.send(event);
+});
+
+let hintTimer;
+function showHint(text) {
+  clearTimeout(hintTimer);
+  hint.textContent = text;
+  hint.hidden = !text;
+  if (text) hintTimer = setTimeout(() => showHint(""), HINT_MS);
+}
+const showHand = () =>
+  showHint(hand.isDirect
+    ? "Tap to click there. Swipe to scroll. Hold, then slide to drag."
+    : "Slide anywhere to move the pointer, tap to click. Two fingers scroll.");
+
+/** Follows a change of `isDriving()`. */
+function showDriving() {
+  const was = document.body.classList.contains("driving");
+  if (was === isDriving()) return;
+  document.body.classList.toggle("driving", !was);
+  if (was) {
+    hand.stop();
+    modifiers.clear();
+    $("typing").blur();
+    view.whole();
+    showHint("");
+  } else if (matchMedia("(any-pointer: coarse)").matches) {
+    view.fill();
+    showHand();
+  }
+}
+
+direct.onclick = () => {
+  hand.stop();
+  hand.isDirect = !hand.isDirect;
+  direct.ariaPressed = hand.isDirect;
+  showHand();
+};
+$("keyboard").onclick = () => $("typing").focus({ preventScroll: true });
+for (const key of document.querySelectorAll("#keys button")) {
   // Keeps the on-screen keyboard open.
-  key.onpointerdown = (event) => event.preventDefault();
-  key.onclick = () => press(key.dataset.key);
+  key.onpointerdown = key.onmousedown = (event) => event.preventDefault();
+  key.onclick = () => {
+    if (!key.dataset.hold) return typing.press(key.dataset.key);
+    // Or iOS joins the letter of a shortcut to the syllable before it.
+    typing.renew();
+    modifiers.toggle(key.dataset.hold);
+  };
 }
 // iOS lays its keyboard over the page instead of making the page smaller.
 visualViewport?.addEventListener("resize", () => {
   document.body.style.height = visualViewport.scale === 1 ? `${visualViewport.height}px` : "";
+  scrollTo(0, 0);
 });
 
 const ages = [];

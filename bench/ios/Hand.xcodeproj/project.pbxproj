@@ -1,0 +1,13 @@
+// !$*UTF8*$!
+{ archiveVersion = 1; objectVersion = 77; objects = {
+ A1 = { isa = PBXProject; buildConfigurationList = C1; compatibilityVersion = "Xcode 16.0"; mainGroup = G1; targets = (T1); };
+ G1 = { isa = PBXGroup; children = (S1, P1); sourceTree = "<group>"; };
+ S1 = { isa = PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree = "<group>"; };
+ P1 = { isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = Hand.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+ B1 = { isa = PBXSourcesBuildPhase; files = (); };
+ T1 = { isa = PBXNativeTarget; name = Hand; productName = Hand; productReference = P1; productType = "com.apple.product-type.bundle.ui-testing"; buildPhases = (B1); buildRules = (); dependencies = (); fileSystemSynchronizedGroups = (S1); buildConfigurationList = C2; };
+ C1 = { isa = XCConfigurationList; buildConfigurations = (D1); defaultConfigurationName = Debug; };
+ C2 = { isa = XCConfigurationList; buildConfigurations = (D2); defaultConfigurationName = Debug; };
+ D1 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 18.0; CLANG_ENABLE_MODULES = YES; CLANG_ENABLE_OBJC_ARC = YES; ONLY_ACTIVE_ARCH = YES; }; };
+ D2 = { isa = XCBuildConfiguration; name = Debug; buildSettings = { PRODUCT_NAME = Hand; PRODUCT_BUNDLE_IDENTIFIER = dev.wingseat.hand; GENERATE_INFOPLIST_FILE = YES; CODE_SIGNING_ALLOWED = NO; TARGETED_DEVICE_FAMILY = 1; }; };
+}; rootObject = A1; }

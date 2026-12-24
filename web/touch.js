@@ -1,73 +1,148 @@
-import { WHOLE, follow, nearestPoint, screenPoint } from "./pure.js";
+import { gain, middle } from "./pure.js";
 
 const HOLD_MS = 450;
-const MOVED_PX = 10;
-const DOUBLE_TAP_MS = 350;
+/** A finger that stays longer than this was resting, not tapping. */
+const TAP_MS = 400;
+const AGAIN_MS = 350;
 const DOUBLE_TAP_PX = 30;
+const MOVED_PX = { touch: 10, pointer: 2 };
+/** A quick tap may roll this far. The pointer goes back to where it was. */
+const ROLL_MS = 180;
+const ROLL_PX = 8;
+const PINCH_PX = 16;
+/** How scrolling runs out after the fingers let go. */
+const GLIDE_MS = 325;
+const GLIDE_END = 0.03;
+/** The speed of a finger is measured over this long. */
+const SPEED_MS = 60;
+
+const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
 /**
- * Fingers on the picture.
+ * Fingers on the picture. Without control they only move and zoom it.
  *
- *   two fingers     zoom and move the picture, at any time
- *   one finger      with control: tap to click, swipe to scroll, hold and move to drag, hold and
- *                   let go to right-click. Otherwise it moves a zoomed picture.
+ *   pointer     like the trackpad of a MacBook: slide to move the pointer, tap to click, tap and
+ *               slide to drag, two fingers to scroll, two-finger tap to right-click, pinch to zoom
+ *   touch       tap to click there, swipe to scroll, hold and slide to drag, hold and let go to
+ *               right-click, two fingers to move and zoom the picture
  *
- * @param {HTMLElement} stage what the picture is clipped to
- * @param {HTMLVideoElement} video
+ * @param {HTMLElement} stage
+ * @param {import("./view.js").View} view
  * @param {() => boolean} isDriving
  * @param {(event: object) => void} send
+ * @returns {{isDirect: boolean, stop(): void}} `isDirect` chooses touch. `stop` ends the gesture, whatever the fingers still do
  */
-export function forwardTouch(stage, video, isDriving, send) {
+export function forwardTouch(stage, view, isDriving, send) {
+  const hand = {
+    isDirect: false,
+    stop() {
+      stop();
+      fingers.clear();
+    },
+  };
+  /** @type {Map<number, {x: number, y: number}>} */
   const fingers = new Map();
-  /** What the fingers are doing: pressing, holding, scrolling, dragging, viewing or nothing. */
+  /** pressing, holding, moving, dragging, scrolling, viewing, pair (two fingers, not clear yet) or nothing */
   let mode = "nothing";
-  let start, timer;
-  let view = WHOLE;
-  let lastTap = { time: -Infinity, count: 0 };
+  let start = { x: 0, y: 0, time: 0, at: view.at, isAgain: false };
+  let pair = [];
+  let timer, glide;
+  let lastTap = { time: -Infinity, x: 0, y: 0, count: 0 };
+  /** Where the fingers' middle has been lately. */
+  let trail = [];
+  let rest = { x: 0, y: 0 };
 
-  const size = () => ({ width: video.videoWidth, height: video.videoHeight });
-  const onScreen = (where, point) => where(video.getBoundingClientRect(), size(), point);
-  const button = (name, down, point, clicks = 1) =>
-    send({ kind: "button", at: onScreen(nearestPoint, point), button: name, down, clicks });
+  const button = (name, down, clicks = 1) => send({ kind: "button", at: view.at, button: name, down, clicks });
+  const click = (name, clicks) => [true, false].forEach((down) => button(name, down, clicks));
 
-  const look = (from, to) => {
-    const box = stage.getBoundingClientRect();
-    const local = (points) => points.map(({ x, y }) => ({ x: x - box.left, y: y - box.top }));
-    view = follow(view, box, local(from), local(to));
-    video.style.transform = `translate(${view.x}px, ${view.y}px) scale(${view.scale})`;
+  const scroll = (dx, dy) => {
+    // The Mac's content follows the finger, however large the picture is shown.
+    const [x, y] = [rest.x + dx * view.density, rest.y + dy * view.density];
+    const whole = { x: Math.round(x), y: Math.round(y) };
+    rest = { x: x - whole.x, y: y - whole.y };
+    if (whole.x || whole.y) send({ kind: "scroll", at: view.at, dx: whole.x, dy: whole.y });
   };
 
-  const interrupt = () => {
+  /** What the fingers did before it was clear counts too, or a quick swipe would lose half its way. */
+  const startScrolling = (from, to) => {
+    mode = "scrolling";
+    scroll(from.x - to.x, from.y - to.y);
+  };
+
+  const track = (point, time) => {
+    trail = [...trail.filter((old) => time - old.time <= SPEED_MS), { ...point, time }];
+  };
+  /** In px per ms. */
+  const speed = () => {
+    const [first, last] = [trail[0], trail.at(-1)];
+    const passed = Math.max(8, last.time - first.time);
+    return { x: (last.x - first.x) / passed, y: (last.y - first.y) / passed };
+  };
+
+  const letGlide = (now) => {
+    // Fingers that rested before they let go mean to stop here.
+    if (now - trail.at(-1).time > SPEED_MS) return;
+    let { x, y } = speed();
+    let last = performance.now();
+    const step = (time) => {
+      const passed = Math.max(0, time - last);
+      last = time;
+      const left = Math.exp(-passed / GLIDE_MS);
+      [x, y] = [x * left, y * left];
+      glide = 0;
+      if (!isDriving() || Math.hypot(x, y) < GLIDE_END) return;
+      scroll(-x * passed, -y * passed);
+      glide = requestAnimationFrame(step);
+    };
+    glide = requestAnimationFrame(step);
+  };
+
+  /** Ends what is going on. A held button must not stay down. */
+  function stop() {
     clearTimeout(timer);
-    if (mode === "dragging") button("left", false, [...fingers.values()][0]);
+    cancelAnimationFrame(glide);
+    glide = 0;
+    if (mode === "dragging") button("left", false);
     mode = "nothing";
+    stage.classList.remove("dragging");
+  }
+
+  const drag = () => {
+    mode = "dragging";
+    stage.classList.add("dragging");
+    button("left", true);
   };
 
-  const tap = (point, time) => {
-    const isAgain = time - lastTap.time < DOUBLE_TAP_MS && Math.hypot(point.x - lastTap.x, point.y - lastTap.y) < DOUBLE_TAP_PX;
-    lastTap = { ...point, time, count: isAgain ? lastTap.count + 1 : 1 };
-    button("left", true, point, lastTap.count);
-    button("left", false, point, lastTap.count);
-  };
-
+  // Or the browser turns a tap into mouse events too, and the Mac gets a second click. iOS does that
+  // even if `pointerdown` is cancelled.
+  stage.addEventListener("touchstart", (event) => event.preventDefault(), { passive: false });
   stage.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "touch") return;
-    // Also keeps the browser from turning this touch into mouse events.
     event.preventDefault();
     const point = { x: event.clientX, y: event.clientY };
-    interrupt();
+    const wasGliding = Boolean(glide);
+    stop();
     fingers.set(event.pointerId, point);
     stage.setPointerCapture(event.pointerId);
-    if (fingers.size === 2) mode = "viewing";
+    rest = { x: 0, y: 0 };
+    trail = [{ ...middle([...fingers.values()]), time: event.timeStamp }];
+    if (fingers.size === 2) {
+      pair = [...fingers.values()];
+      mode = isDriving() && !hand.isDirect ? "pair" : "viewing";
+    }
     if (fingers.size !== 1) return;
-    start = point;
+    start = { ...point, time: event.timeStamp, at: view.at, isAgain: event.timeStamp - lastTap.time < AGAIN_MS };
     if (!isDriving()) return void (mode = "viewing");
-    if (!onScreen(screenPoint, point)) return;
+    // This touch only stopped the scrolling.
+    if (wasGliding) return;
+    if (hand.isDirect && !view.find(point)) return;
     mode = "pressing";
-    timer = setTimeout(() => {
-      mode = "holding";
-      navigator.vibrate?.(10);
-    }, HOLD_MS);
+    if (hand.isDirect)
+      timer = setTimeout(() => {
+        mode = "holding";
+        view.point(view.nearest(start));
+        stage.classList.add("dragging");
+      }, HOLD_MS);
   });
 
   stage.addEventListener("pointermove", (event) => {
@@ -76,65 +151,70 @@ export function forwardTouch(stage, video, isDriving, send) {
     const from = [...fingers.values()];
     const point = { x: event.clientX, y: event.clientY };
     fingers.set(event.pointerId, point);
-    if (mode === "viewing") return look(from, [...fingers.values()]);
-    const hasMoved = Math.hypot(point.x - start.x, point.y - start.y) > MOVED_PX;
+    const now = [...fingers.values()];
+    track(middle(now), event.timeStamp);
+    if (mode === "viewing") return view.look(from, now);
+    if (mode === "pair") {
+      const [middleMoved, spread] = [distance(middle(pair), middle(now)), Math.abs(distance(...pair) - distance(...now))];
+      if (spread > PINCH_PX) mode = "viewing";
+      else if (middleMoved > MOVED_PX.touch) startScrolling(middle(pair), middle(now));
+      return;
+    }
+    const hasMoved = distance(point, start) > MOVED_PX[hand.isDirect ? "touch" : "pointer"];
     if (mode === "pressing" && hasMoved) {
       clearTimeout(timer);
-      mode = "scrolling";
-    }
-    if (mode === "holding" && hasMoved) {
-      mode = "dragging";
-      button("left", true, start);
-    }
-    if (mode === "dragging") send({ kind: "move", at: onScreen(nearestPoint, point) });
+      if (hand.isDirect) {
+        view.point(view.nearest(start));
+        return startScrolling(start, point);
+      } else if (start.isAgain) drag();
+      else mode = "moving";
+    } else if (mode === "holding" && hasMoved) drag();
+
+    const [dx, dy] = [(point.x - before.x) / now.length, (point.y - before.y) / now.length];
     if (mode === "scrolling") {
-      // The Mac's content follows the finger, however large the picture is shown.
-      const { width, height } = video.getBoundingClientRect();
-      const scale = Math.max(video.videoWidth / width, video.videoHeight / height);
-      const [dx, dy] = [before.x - point.x, before.y - point.y].map((moved) => Math.round(moved * scale));
-      send({ kind: "scroll", at: onScreen(nearestPoint, start), dx, dy });
+      scroll(-dx, -dy);
+    } else if (mode === "moving" || mode === "dragging") {
+      if (hand.isDirect) view.point(view.nearest(point));
+      else {
+        const { x, y } = speed();
+        const faster = gain(Math.hypot(x, y));
+        view.push(dx * faster, dy * faster);
+      }
+      send({ kind: "move", at: view.at });
     }
   });
 
   const lift = (event) => {
-    if (!fingers.has(event.pointerId)) return;
-    const was = mode;
-    interrupt();
     const point = fingers.get(event.pointerId);
+    if (!point) return;
     fingers.delete(event.pointerId);
-    if (event.type === "pointercancel" || !isDriving()) return;
-    if (was === "pressing") tap(point, event.timeStamp);
-    if (was === "holding") {
-      button("right", true, point);
-      button("right", false, point);
+    // The other finger ended it already. What glides goes on.
+    if (mode === "nothing") return;
+    const was = mode;
+    stop();
+    if (event.type !== "pointerup" || !isDriving()) return;
+    const took = event.timeStamp - start.time;
+    if (was === "scrolling") return letGlide(event.timeStamp);
+    if (was === "pair") return took < TAP_MS ? click("right", 1) : undefined;
+    if (was === "holding") return click("right", 1);
+    if (hand.isDirect) {
+      if (was !== "pressing") return;
+      view.point(view.nearest(point));
+    } else {
+      const isRoll = was === "moving" && took < ROLL_MS && distance(point, start) < ROLL_PX;
+      if (isRoll) {
+        view.point(start.at);
+        send({ kind: "move", at: view.at });
+      } else if (was !== "pressing" || took > TAP_MS) return;
     }
+    const isAgain = start.time - lastTap.time < AGAIN_MS && (!hand.isDirect || distance(point, lastTap) < DOUBLE_TAP_PX);
+    lastTap = { ...point, time: event.timeStamp, count: isAgain ? lastTap.count + 1 : 1 };
+    click("left", lastTap.count);
   };
   stage.addEventListener("pointerup", lift);
   stage.addEventListener("pointercancel", lift);
-}
-
-/** The field is never empty, or the browser would not report the delete key. */
-const FILLER = " ";
-
-/**
- * Sends what an on-screen keyboard types into a field. Such keyboards report text, not keys.
- * @param {HTMLTextAreaElement} field
- * @param {(event: object) => void} send
- */
-export function forwardTyping(field, send) {
-  const press = (code) => [true, false].forEach((down) => send({ kind: "key", code, down }));
-  const type = (text) => text && send({ kind: "text", text });
-  field.value = FILLER;
-  field.addEventListener("beforeinput", ({ inputType, data, dataTransfer, isComposing }) => {
-    if (isComposing) return;
-    if (inputType === "insertLineBreak" || inputType === "insertParagraph") press("Enter");
-    else if (inputType.startsWith("delete")) press("Backspace");
-    else if (inputType !== "insertCompositionText") type(data ?? dataTransfer?.getData("text/plain"));
-  });
-  field.addEventListener("compositionend", ({ data }) => type(data));
-  field.addEventListener("input", ({ isComposing }) => {
-    if (!field.value && !isComposing) field.value = FILLER;
-  });
-  field.addEventListener("blur", () => (field.value = FILLER));
-  return press;
+  // It also follows every pointerup, which has done everything by then.
+  stage.addEventListener("lostpointercapture", lift);
+  addEventListener("blur", hand.stop);
+  return hand;
 }
