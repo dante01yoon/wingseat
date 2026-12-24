@@ -117,7 +117,7 @@ These pass too, once each per run:
 
 The simulator lets a page in the background go on, so the script stops Safari's page process for that time.
 
-**Request to card and back.** 100 rounds in each of three runs, with a debug build: 17 ms p50, 17 to 28 ms p95, and 277 ms for the slowest of all. That covers starting the hook process, drawing the card, answering Deny and the end of the process. There is no network in it.
+**Request to card and back.** 100 rounds in each of three runs in a row, with a debug build: 17 ms p50 and p95 every time, 27 ms for the slowest of all. In earlier runs, one of them on a very busy Mac, p95 reached 28 ms and the slowest took 277. That covers starting the hook process, drawing the card, answering Deny and the end of the process. There is no network in it.
 
 What the first runs found, now fixed:
 
