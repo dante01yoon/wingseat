@@ -2,6 +2,13 @@
 
 Watch the AI agent working on your Mac from any browser, approve what matters, and take the mouse whenever you want.
 
+What it is strict about. The [threat model](docs/THREAT_MODEL.md) lists the tests, and what this does not protect against.
+
+- **It asks from the start.** Commands, edits and MCP calls wait for you. Reading files does not.
+- **Only a paired viewer can say yes.** The agent's connection has no message for it.
+- **Everything else is a no:** no answer, a lost connection, a crash, an input we cannot parse.
+- **No account, no relay, no telemetry.**
+
 This is milestone 3: one Mac, one viewer, and Claude Code or Codex. Read the [threat model](docs/THREAT_MODEL.md) before you rely on it.
 
 ## Run it
