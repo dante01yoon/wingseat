@@ -132,6 +132,16 @@ Allow takes two taps rather than a long press. That works with a keyboard and a 
 
 Releases are built for Apple silicon only, because we have no Intel Mac to test on. The job that runs other people's build scripts has no secrets and no write access. A second job signs, attests and drafts. Without the signing secrets the file name says `unsigned`.
 
+`scripts/install.sh` runs the downloaded program once before it installs it, so one that macOS refuses never replaces one that works. It asks `sysctl` for Apple silicon, because `uname -m` says `x86_64` in a terminal under Rosetta. The checksum comes from the same place as the archive. It finds a broken download, not a forged one.
+
+**What macOS does with the unsigned build.** Seen on 2026-12-24 on macOS 26.5.2 with Gatekeeper on, from a terminal session and from a launchd job:
+
+- A file fetched by `curl` gets no `com.apple.quarantine` attribute, and `tar` adds none. macOS ran the program without a dialog. The first start took about 0.4 s, later ones 0.04 s or less.
+- `spctl --assess` says `rejected`, with or without quarantine. It rates the file, but does not stop it from running without quarantine. We did not start a quarantined copy, as a browser would leave it, because that opens a dialog on the screen.
+- "Unsigned" means that no known developer signed it. The linker adds an ad-hoc signature, and Apple silicon needs that: with it removed, macOS kills the program at once (`Killed: 9`).
+
+A company's device management may be stricter. We tried one Mac.
+
 ## Media
 
 - **str0m** does the WebRTC. It does no I/O of its own, so one task owns the connection, the socket and the frame queue without locks. It fitted the first time, so we did not try webrtc-rs.

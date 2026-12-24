@@ -104,8 +104,12 @@ impl Session {
             Event::MediaAdded(media) => self.mid = Some(media.mid),
             Event::Connected => {
                 self._producer = Some(match self.source {
-                    Source::Screen => Producer::Screen(Capture::start(self.encoder.clone())?),
+                    Source::Screen => Producer::Screen(Capture::start(self.encoder.clone(), None)?),
                     Source::TestPattern => Producer::TestPattern(Pattern::start(self.encoder.clone())),
+                    #[cfg(debug_assertions)]
+                    Source::WindowOf(process) => {
+                        Producer::Screen(Capture::start(self.encoder.clone(), Some(process))?)
+                    }
                 });
             }
             Event::KeyframeRequest(_) => self.encoder.refresh()?,

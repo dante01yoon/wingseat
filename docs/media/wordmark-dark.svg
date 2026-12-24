@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 128" width="560" height="128" role="img" aria-label="Wingseat">
+<g><defs>
+<linearGradient id="sw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#17324f"/><stop offset=".55" stop-color="#2f9e6e"/><stop offset="1" stop-color="#e0a030"/></linearGradient>
+<linearGradient id="bw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#20252d"/><stop offset="1" stop-color="#0d0f12"/></linearGradient>
+</defs>
+<rect width="128" height="128" rx="29" fill="url(#bw)"/>
+<rect x="31" y="15" width="66" height="98" rx="33" fill="#39414c"/>
+<rect x="37" y="21" width="54" height="86" rx="27" fill="url(#sw)"/>
+<path d="M39 63 L50 57 L61 72 C75 58 92 44 112 33 C97 51 80 72 65 94 Q61 99 57 94 Z" fill="#fff"/></g><text x="156" y="88" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif" font-size="76" font-weight="700" letter-spacing="-2.5" fill="#e8eaed">Wingseat</text></svg>
