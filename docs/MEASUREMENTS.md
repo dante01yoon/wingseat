@@ -38,7 +38,7 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 `bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `64bf87d`. The same check passed again at `3561666`, with reloads of 178 to 440 ms, including Ctrl-\ in the host's terminal.
 
-On a real iPhone, in Safari over Tailscale, one session at `3561666` paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. Coming back, reloading, locking the phone and allowing a request have not been checked there yet.
+On a real iPhone, in Safari over Tailscale, two sessions ran at `3561666`. The first paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. In the second, on 2026-12-23, the user allowed one real request, and the page came back without a new link after its connection had dropped. We do not know whether a lock or a reload dropped it. The user found the controls of that build uncomfortable. The controls since then have not been on a real phone.
 
 ## Approval and pause
 
@@ -86,11 +86,47 @@ The CPU figure covers the host process only. ScreenCaptureKit and VideoToolbox a
 | Upright | 25.9 % | **68.8 %** |
 | Upright, keyboard open | 17.8 % | **39.6 %** |
 | On its side | 15.8 % | **57.2 %** |
-| On its side, keyboard open | 0 % | 15.4 % |
+| On its side, keyboard open | 0 % | 14.5 %, and Stop |
 
 The height in the last row, 75 px, is an estimate. With a tab bar, the simulator left only 32.
 
 More picture also means less of the Mac at a time: it now starts filled instead of whole. Pinch out to see all of it.
+
+## The phone page in the iOS Simulator
+
+**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived.
+
+| What | Pointer | Touch |
+|---|---|---|
+| Click a 160x22 px menu item: one click, on it | passes | passes |
+| Put the caret into a word, and type there | passes | passes |
+| Double click: exactly one | passes | passes |
+| Right click | passes | passes |
+| Select a line, copy it and paste it with ⌘ | passes | passes |
+| Scroll a list | passes | passes |
+| Drag a file into a folder | passes | passes |
+
+These pass too, once each per run:
+
+- "안녕하세요 단테입니다", "값진 닭볶음탕 괜찮아" and "한글 English 123" arrive as typed, on three lines. Then 123 is deleted.
+- Delete inside a syllable, at once and after a pause. ⌘ with a letter right after an open syllable.
+- Turning the phone, with and without the keyboard.
+- Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two.
+- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is refused. The page then comes back by itself with a picture.
+- A reload. On the same Mac it needs a new link, as intended.
+
+The simulator lets a page in the background go on, so the script stops Safari's page process for that time.
+
+**Request to card and back.** 100 rounds in each of three runs, with a debug build: 17 ms p50, 17 to 28 ms p95, and 277 ms for the slowest of all. That covers starting the hook process, drawing the card, answering Deny and the end of the process. There is no network in it.
+
+What the first runs found, now fixed:
+
+- In Touch mode a scroll went to the place where the cursor had been, not to the finger.
+- ⌘ and a letter right after a Korean syllable did nothing, because iOS joined the letter to the syllable.
+- ⌘ without the keyboard put Paste outside the screen. A tap where it should be opened the keyboard.
+- Turning the phone while typing shrank the picture to a thumbnail, and left no Stop button.
+
+**What this does not show.** The fingers are exact and unhurried, about 0.3 s from tap to tap, so it says nothing about comfort, speed or how often a thumb misses. Events go to the test app by process, which leaves the Mac's own mouse alone, so macOS does not choose the window under the cursor; the test app imitates that for scrolling. `bench/input.mjs` posts to the whole Mac. The picture is the test pattern. A phone's network, dictation, emoji, autocorrect and the way iOS itself suspends Safari are missing. So is a reload that comes back by itself, which needs another device on the tailnet.
 
 ## Hangul on iOS
 

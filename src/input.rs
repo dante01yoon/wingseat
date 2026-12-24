@@ -114,6 +114,8 @@ pub struct Injector {
     buttons: BTreeSet<Button>,
     keys: BTreeSet<u16>,
     at: CGPoint,
+    /// Where the last mouse event has put the cursor.
+    cursor: CGPoint,
 }
 
 impl Injector {
@@ -122,9 +124,24 @@ impl Injector {
         Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)), main_display_bounds)
     }
 
+    /// Posts to one process only, as if its screen were the test pattern's. For `bench/ios.mjs`, so
+    /// that a test does not take the mouse from whoever works on this Mac. Not in a release build.
+    #[cfg(debug_assertions)]
+    pub fn only_to(process: i32) -> Self {
+        let screen = || CGRect::new(CGPoint::ZERO, objc2_core_foundation::CGSize::new(1920.0, 1080.0));
+        Self::new(move |event| CGEvent::post_to_pid(process, Some(event)), screen)
+    }
+
     pub(crate) fn new(post: impl FnMut(&CGEvent) + Send + 'static, display: fn() -> CGRect) -> Self {
         let at = CGPoint::ZERO;
-        Self { post: Box::new(post), display, buttons: BTreeSet::new(), keys: BTreeSet::new(), at }
+        Self {
+            post: Box::new(post),
+            display,
+            buttons: BTreeSet::new(),
+            keys: BTreeSet::new(),
+            at,
+            cursor: at,
+        }
     }
 
     pub fn is_permitted() -> bool {
@@ -135,6 +152,18 @@ impl Injector {
         let event = CGEvent::new_mouse_event(None, kind, self.at, button);
         CGEvent::set_integer_value_field(event.as_deref(), CGEventField::MouseEventClickState, clicks.into());
         self.post(event);
+        self.cursor = self.at;
+    }
+
+    fn moved(&mut self) {
+        let (code, kind) = match self.buttons.first() {
+            Some(held) => {
+                let (code, [.., dragged]) = held.quartz();
+                (code, dragged)
+            }
+            None => (CGMouseButton::Left, CGEventType::MouseMoved),
+        };
+        self.mouse(kind, code, 1);
     }
 
     fn button(&mut self, button: Button, down: bool, clicks: u8) {
@@ -213,18 +242,13 @@ impl InputSink for Injector {
             self.at = at.on((self.display)());
         }
         match event {
-            InputEvent::Move { .. } => {
-                let (code, kind) = match self.buttons.first() {
-                    Some(held) => {
-                        let (code, [.., dragged]) = held.quartz();
-                        (code, dragged)
-                    }
-                    None => (CGMouseButton::Left, CGEventType::MouseMoved),
-                };
-                self.mouse(kind, code, 1);
-            }
+            InputEvent::Move { .. } => self.moved(),
             InputEvent::Button { button, down, clicks, .. } => self.button(button, down, clicks),
             InputEvent::Scroll { dx, dy, .. } => {
+                // macOS scrolls what is under the cursor. A finger can scroll without having moved it.
+                if self.at != self.cursor {
+                    self.moved();
+                }
                 // Browsers count down and right as positive, Quartz the opposite.
                 let (up, left) = (dy.saturating_neg(), dx.saturating_neg());
                 self.post(CGEvent::new_scroll_wheel_event2(None, CGScrollEventUnit::Pixel, 2, up, left, 0));
@@ -397,6 +421,12 @@ mod tests {
     #[test]
     fn scrolling_down_in_the_browser_scrolls_down_on_the_mac() {
         assert_eq!(events(&[r#"{"kind":"scroll","at":[0,0],"dx":0,"dy":30}"#]), ["22 up=-30 left=0"]);
+    }
+
+    #[test]
+    fn a_scroll_takes_the_cursor_to_its_place_first() {
+        let scroll = r#"{"kind":"scroll","at":[0.25,0.5],"dx":0,"dy":30}"#;
+        assert_eq!(events(&[scroll, scroll]), ["5 378,491 clicks=1", "22 up=-30 left=0", "22 up=-30 left=0"]);
     }
 
     #[test]

@@ -152,6 +152,8 @@ button.danger { border-color: var(--danger); color: #ff9a96; }
   /* Nothing can be allowed now, and the button to hand back says how many wait. */
   body.driving #asks { display: none; }
   body.typing :is(header, #turn, #direct, #keyboard, #hint) { display: none; }
+  /* Room for all the shortcuts, or Paste is out of sight. */
+  body.driving #bar:has(.command) :is(#turn, #direct, #keyboard) { display: none; }
 }
 
 /* On its side. The buttons go beside the picture, where there is room. */
@@ -166,8 +168,10 @@ button.danger { border-color: var(--danger); color: #ff9a96; }
   #keys { flex: none; flex-direction: column; overflow: visible; }
   body.driving:not(.lost) header { display: none; }
 }
-/* The keyboard on its side leaves a strip, which is all for the line being written. */
+/* The keyboard on its side leaves a strip, which is for the line being written. And for Stop. */
 @media (max-height: 500px) and (min-width: 560px) {
-  body.typing #bar { display: none; }
+  body.typing #bar { flex-direction: row; padding: 0 4px; }
+  body.typing #bar #stop { flex: 1; min-height: 0; padding: 0 4px; }
+  body.typing #bar #keys { display: none; }
   body.typing #typing { opacity: 0; }
 }

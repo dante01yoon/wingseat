@@ -25,6 +25,10 @@ jobs:
       - run: cargo test --locked
       - run: node --test web/*.test.js
       - run: cargo build --locked --release
+      - name: The option for bench/ios.mjs is not in a release
+        run: |
+          said=$(target/release/wingseat host --control-only 1 2>&1) && exit 1
+          grep "unknown option --control-only" <<<"$said"
   # Not on a push: it takes minutes on a Mac runner, and the test it checks rarely changes.
   mutants:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

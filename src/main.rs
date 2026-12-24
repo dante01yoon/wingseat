@@ -76,18 +76,25 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
         match arg.as_str() {
             "--listen" => listen = args.next().context("--listen needs IP:PORT")?.parse()?,
             "--test-pattern" => source = Source::TestPattern,
-            "--control" => {
-                ensure!(
-                    Injector::is_permitted(),
-                    "--control needs System Settings > Privacy & Security > Accessibility \
-                     for the app you start Wingseat from"
-                );
-                control = Some(Box::new(Injector::system()));
+            "--control" => control = Some(Box::new(permitted(Injector::system)?)),
+            #[cfg(debug_assertions)]
+            "--control-only" => {
+                let process = args.next().context("--control-only needs a process id")?.parse()?;
+                control = Some(Box::new(permitted(|| Injector::only_to(process))?));
             }
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }
     }
     Ok(Config { listen, socket, patience: PATIENCE, source, control })
+}
+
+fn permitted(injector: impl FnOnce() -> Injector) -> Result<Injector> {
+    ensure!(
+        Injector::is_permitted(),
+        "--control needs System Settings > Privacy & Security > Accessibility \
+         for the app you start Wingseat from"
+    );
+    Ok(injector())
 }
 
 fn serve(config: Config) -> Result<ExitCode> {

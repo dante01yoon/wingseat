@@ -21,7 +21,10 @@ export class View {
     this.#stage = stage;
     this.#video = video;
     this.#pointer = pointer;
-    new ResizeObserver(() => this.#show(keepInView(this.#view, ...this.#sizes(), this.at, MARGIN_PX))).observe(stage);
+    // While typing, the keyboard may just have taken its part of the page.
+    new ResizeObserver(() =>
+      this.#before ? this.startTyping() : this.#show(keepInView(this.#view, ...this.#sizes(), this.at, MARGIN_PX)),
+    ).observe(stage);
   }
 
   #sizes() {
@@ -88,7 +91,7 @@ export class View {
   startTyping() {
     this.#before ??= this.#view.scale;
     const [box, picture] = this.#sizes();
-    this.#show(centre(box, picture, Math.max(this.#view.scale, READABLE_PX / picture.width), this.at));
+    this.#show(centre(box, picture, Math.max(this.#before, READABLE_PX / picture.width), this.at));
   }
 
   stopTyping() {

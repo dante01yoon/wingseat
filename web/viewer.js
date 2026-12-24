@@ -250,7 +250,12 @@ $("keyboard").onclick = () => $("typing").focus({ preventScroll: true });
 for (const key of document.querySelectorAll("#keys button")) {
   // Keeps the on-screen keyboard open.
   key.onpointerdown = key.onmousedown = (event) => event.preventDefault();
-  key.onclick = () => (key.dataset.hold ? modifiers.toggle(key.dataset.hold) : typing.press(key.dataset.key));
+  key.onclick = () => {
+    if (!key.dataset.hold) return typing.press(key.dataset.key);
+    // Or iOS joins the letter of a shortcut to the syllable before it.
+    typing.renew();
+    modifiers.toggle(key.dataset.hold);
+  };
 }
 // iOS lays its keyboard over the page instead of making the page smaller.
 visualViewport?.addEventListener("resize", () => {

@@ -65,6 +65,7 @@ node --test web/*.test.js
 npm --prefix bench install
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
 node bench/phone.mjs             # touch, typing, layout, two-tap approval, reconnecting, in a pretend iPhone
+node bench/ios.mjs               # the same and more in Safari in the iOS Simulator, with real touches and keyboards
 node bench/reload.mjs            # what a reload does; --view on another device
 node bench/mutants.mjs           # breaks the gate and the viewer checks in 45 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
@@ -72,7 +73,7 @@ node bench/latency.mjs           # latency with a test pattern; --screen for the
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
 ```
 
-No test needs a permission except `latency.mjs --screen` and `input.mjs`.
+No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
 
 ## Find your way around
 
