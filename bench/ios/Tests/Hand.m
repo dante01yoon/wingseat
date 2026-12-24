@@ -4,6 +4,7 @@
 // not public: if Xcode changes them, this fails with their name.
 
 #import <XCTest/XCTest.h>
+#import <objc/runtime.h>
 
 @interface XCPointerEventPath : NSObject
 - (instancetype)initForTouchAtPoint:(CGPoint)point offset:(double)seconds;
@@ -79,8 +80,19 @@ static id frame(XCUIElement *element) {
     return @{ @"x": @(r.origin.x), @"y": @(r.origin.y), @"width": @(r.size.width), @"height": @(r.size.height), @"label": element.label ?: @"" };
 }
 
+/// Turning and locking wait up to a minute for the page to be idle, which live video may never be.
+/// bench/ios.mjs does its own waiting.
+- (void)skipIdleWaits {
+    for (NSString *name in @[ @"shouldSkipPreEventQuiescence", @"shouldSkipPostEventQuiescence" ]) {
+        Method method = class_getInstanceMethod(NSClassFromString(@"XCUIApplicationProcess"), NSSelectorFromString(name));
+        XCTAssert(method, @"%@", name);
+        method_setImplementation(method, imp_implementationWithBlock(^BOOL(id process) { return YES; }));
+    }
+}
+
 - (void)testHand {
     self.continueAfterFailure = NO;
+    [self skipIdleWaits];
     XCUIApplication *safari = [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.mobilesafari"];
     XCUIDevice *phone = XCUIDevice.sharedDevice;
     id answer = nil;

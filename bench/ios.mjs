@@ -137,7 +137,7 @@ test.stdout.on("data", (chunk) => (testLog = (testLog + chunk).slice(-8000)));
 const testDied = once(test, "exit").then(() => { throw new Error(`the test in the simulator ended:\n${testLog.split("\n").filter((line) => /error:|crash|Failing|Encountered/.test(line)).join("\n") || testLog.slice(-1500)}`); });
 testDied.catch(() => {});
 const within = (ms, what, promise) =>
-  Promise.race([promise, testDied, sleep(ms).then(() => { throw new Error(`${what} took more than ${ms / 1000} s`); })]);
+  Promise.race([promise, testDied, sleep(ms).then(() => { throw new Error(`${what} took more than ${ms / 1000} s. XCTest was at:\n${testLog.trim().split("\n").slice(-4).join("\n")}`); })]);
 await within(120_000, "starting the test in the simulator", ready);
 
 const tell = (what, values) => {
@@ -307,6 +307,8 @@ async function type(text) {
     const plain = SHIFTED[key] ?? key.toLowerCase();
     if (plain !== key) strokes.push([rest(planes[plane].shift)]);
     strokes.push([rest(planes[plane][key === " " ? "space" : plain] ?? assert.fail(`no key ${plain}`))]);
+    // iOS once went back to letters after the first digit by itself.
+    if (plane === "numbers") { await flush(); await readKeys(); }
   }
   await flush();
 }
@@ -710,7 +712,7 @@ for (const { name, act } of scenarios) {
   } catch (error) {
     failed++;
     if (test.exitCode !== null) args.only = "^$";
-    console.log(`FAIL  ${name}\n      ${error.stack?.split("\n").slice(0, 4).join("\n      ")}`);
+    console.log(`FAIL  ${name}\n      ${error.stack?.split("\n").slice(0, 7).join("\n      ")}`);
     await shot(`failed-${name.replaceAll(/\W+/g, "-")}`);
   }
 }

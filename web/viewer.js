@@ -130,12 +130,16 @@ function renderAsks(isHuman) {
     }
     cards.get(ask.id).update(performance.now() + ask.expires_in_ms, isHuman);
   }
+  if (!isWatchingPlaces) watchPlaces();
 }
 setInterval(() => cards.forEach((card) => card.tick()), 1000);
-(function watchPlaces() {
+let isWatchingPlaces = false;
+/** In every frame, for as long as there are cards. */
+function watchPlaces() {
   cards.forEach((card) => card.isInPlace());
-  requestAnimationFrame(watchPlaces);
-})();
+  isWatchingPlaces = cards.size > 0;
+  if (isWatchingPlaces) requestAnimationFrame(watchPlaces);
+}
 
 const OUTCOMES = { asked: "Asked", allowed: "Allowed", denied: "Denied", withdrawn: "Withdrawn" };
 
