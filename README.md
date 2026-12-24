@@ -16,7 +16,7 @@ See the live screen, take the mouse, or stop everything, from any browser.
 <img src="https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20Codex-e0a030" alt="Works with Claude Code and Codex">
 <img src="https://img.shields.io/badge/Rust-2024-b7410e?logo=rust" alt="Rust 2024">
 
-[**Install**](#install) · [**Quick start**](#quick-start) · [How it works](#how-it-works) · [Safety](#safety) · [Compare](#compare) · [FAQ](#faq) · [Docs](#docs)
+[**Install**](#install) · [**Quick start**](#quick-start) · [How it works](#how-it-works) · [Safety](#safety) · [Compare](#compare) · [FAQ](#faq) · [Roadmap](docs/ROADMAP.md) · [Docs](#docs)
 
 <img src="docs/media/hero.gif" width="800" alt="Claude Code asks to delete a folder. The request appears on the phone, and two taps allow it.">
 
@@ -164,6 +164,9 @@ If the connection drops, the page comes back by itself. Requests that were waiti
 
 ## Safety
 
+> [!WARNING]
+> **Keep the page open on your phone.** There are no notifications yet. About 10 seconds after you lock the phone or switch apps, Wingseat counts you as gone and denies what the agent asks. Your Mac also has to stay awake. [Both are first on the roadmap](docs/ROADMAP.md).
+
 > [!IMPORTANT]
 > **An allowed command is not sandboxed.** It can do whatever you can. Agents started without `wingseat` are not gated, reading files never asks in Claude Code, and a phone left unlocked can approve. Read [what it does not protect against](docs/THREAT_MODEL.md#what-it-does-not-protect-against) before you rely on this.
 
@@ -180,7 +183,9 @@ If the connection drops, the page comes back by itself. Requests that were waiti
 
 ## Compare
 
-From public docs, and GOAT 2's source, on 2026-12-23. We did not run these apps, and they change quickly. [Sources](docs/COMPETITORS.md)
+From public docs, and GOAT 2's source, on 2026-12-23 and 24. We did not run these apps, and they change quickly. [Sources](docs/COMPETITORS.md)
+
+### With apps for AI agents
 
 | | Wingseat | GOAT 2 | Aglit | Claude Code Remote Control |
 |---|---|---|---|---|
@@ -193,6 +198,26 @@ From public docs, and GOAT 2's source, on 2026-12-23. We did not run these apps,
 | Licence | Apache-2.0 | MIT | AGPL-3.0 core | proprietary |
 
 Pick one of the others if you want many agents, many machines or Windows. Pick Wingseat if you want a small gate that is strict and easy to check.
+
+### With remote desktops
+
+| | Wingseat | RustDesk | TailRemote | Jump Desktop | Chrome Remote Desktop |
+|---|---|---|---|---|---|
+| Claude Code or Codex must ask before a command | ✅ | not found | not found | not found | not found |
+| Taking control holds the agent's next command | ✅ | not found | not found | not found | not found |
+| An agent can use the desktop itself | ❌ | not found | ❌ it can set up the app | ✅ beta | not found |
+| From a phone's browser, no app | ✅ | preview, or a paid server plan | ✅ | ✅ | ❌ app |
+| Works without an account | ✅ | ✅ | ✅ | ❌ | ❌ Google |
+| Reaches the computer without a VPN | ❌ LAN or Tailscale | ✅ | ❌ LAN or a VPN | ✅ | ✅ |
+| Computers you can control | Mac | Mac, Windows, Linux, Android | Mac, Windows, Linux | Mac, Windows, Linux | Mac, Windows, Linux |
+| Sound | ❌ | ✅ | ✅ | ✅ | not found |
+| File transfer | ❌ | ✅ | ✅ | not found | ✅ basic |
+| Wakes or unlocks the Mac | ❌ | login screen, not checked on a Mac | ✅ | keeps it awake, top plan | not found |
+| Licence | Apache-2.0 | AGPL-3.0 | AGPL-3.0 | proprietary | proprietary |
+
+**As a remote desktop, all four do more than Wingseat.** If you only want your Mac's screen on another device, use one of them. Wingseat is for the moment an agent wants to do something and you are not at the desk. You can run it next to any of them.
+
+What we do about our gaps, and which ones we leave alone, is in the [roadmap](docs/ROADMAP.md).
 
 ## FAQ
 
@@ -234,6 +259,7 @@ Yes, much of the initial code. The maintainer uses AI tools and is accountable f
 | [Design](docs/DESIGN.md) | Why it works the way it does |
 | [Measurements](docs/MEASUREMENTS.md) | Every number, with its method |
 | [Scorecard](docs/SCORECARD.md) | What we want to be best at, and what is unproven |
+| [Roadmap](docs/ROADMAP.md) | What is missing, in the order we fix it |
 | [Strategy](docs/STRATEGY.md) | What this is, and what we will not build |
 
 <details>
