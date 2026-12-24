@@ -23,6 +23,7 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
   wingseat claude [ARGS...]
   wingseat codex [ARGS...]
       Run Claude Code or Codex with every risky action waiting for the viewer. Use another terminal.
+      This Mac does not fall asleep by itself meanwhile. Closing a laptop's lid still puts it to sleep.
 
   wingseat doctor
       Check permissions, agents and hooks, and say how to fix what is wrong. Changes nothing.

@@ -102,6 +102,15 @@ Ctrl-\ is the signal for taking back all devices because it needs no reading fro
 
 The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
 
+## Staying awake
+
+A Mac that falls asleep takes the agent, the host and the network with it. So the host holds a macOS power assertion for each connected `wingseat claude` or `wingseat codex`, from before the agent starts until that connection ends. `pmset -g assertions` lists it under `wingseat`.
+
+- **macOS lets go when the host's process ends**, also after a crash. There is no setting to put back.
+- **The host holds it, not the launcher.** Ctrl-Z suspends the launcher, which would then keep the Mac awake after Stop. An agent that you suspend or leave idle does keep the Mac awake until it ends.
+- **It prevents idle sleep only.** Apple's `IOPMLib.h` says that the system "may still sleep for lid close, Apple menu, low battery, or other sleep reasons".
+- **The display may turn off, except while someone watches the screen.** Asking and allowing need no display. The picture does: Apple's `SCStream.h` says that no new frame is generated when "the display has gone blank", so the last one would stand still and look live. A second assertion therefore lasts exactly as long as the capture. Holding it for as long as the agent runs would leave the screen lit, and perhaps unlocked, with nobody watching.
+
 ## Phone
 
 The first real iPhone session worked and was uncomfortable. A finger covers what it points at, and a menu item is under 5 pt high when the whole Mac is in view. With the keyboard open, the picture had less than a fifth of the screen.
@@ -161,6 +170,7 @@ A company's device management may be stricter. We tried one Mac.
 - One viewer, the main display, no audio.
 - The phone page [was tested](MEASUREMENTS.md#the-phone-page-in-the-ios-simulator) in the iOS Simulator and in desktop Chrome pretending to be a phone. Its present controls have not been on a real phone. Dictation and emoji have not run on iOS at all.
 - With the phone on its side and its keyboard open, only a strip of the picture and Stop are left, without the key row. Turn the phone upright for shortcuts.
+- A display that is already off is not turned on for a viewer. We have not tried what the page shows then.
 - The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
 - Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.

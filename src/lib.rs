@@ -3,6 +3,7 @@
 
 pub mod agent;
 mod auth;
+mod awake;
 mod card;
 mod claude;
 mod codex;
