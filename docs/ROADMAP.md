@@ -38,7 +38,7 @@ This is where we want to stay ahead.
 | Gap | Plan | Done when |
 |---|---|---|
 | An unlocked phone can approve | Face ID or a fingerprint for Allow, as an option | The host refuses an Allow without a fresh check by the paired phone, tested with a replayed one |
-| Using the Mac's own mouse does not pause the agent | Pause on local input, as freefall and DeskDive do | Held within 100 ms, p95, and Wingseat's own clicks never trigger it |
+| Using the Mac's own mouse does not pause the agent | Built, as an [option](DESIGN.md#someone-at-the-mac): `--pause-on-local-input`. [Measured](MEASUREMENTS.md#someone-at-the-mac) with posted events and 14 real uses. Still to do: each kind of real input by itself | Held within 100 ms, p95, and Wingseat's own clicks never trigger it |
 
 ## When people ask for it
 

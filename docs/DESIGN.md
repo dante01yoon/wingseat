@@ -114,6 +114,15 @@ A phone locks after half a minute, and the host used to deny everything 10 secon
 - **A device that comes back does not get the mouse back.** You may unlock the phone by picking it up. The agent stays paused, and **Take control** is next to **Hand back**.
 - **A message our page would never send ends the hold.** That is not a lost network.
 
+## Someone at the Mac
+
+With `--pause-on-local-input`, moving the Mac's own pointer, clicking, scrolling or typing pauses the agent, as **Pause agent** does. The page says that someone used the Mac. **Hand back** in the viewer lets the agent go on. There is no other way, and it does not go on by itself: we cannot know whether the person is done.
+
+- **It is off unless you ask for it.** Whoever started the agent may still be working at that Mac, and would pause it with every keystroke.
+- **We count, we do not listen.** macOS counts the events of each kind that the hardware sent, and tells any program without a permission. We look 50 times a second whether a count has changed. An event tap would be told at once, but needs a permission and sees every key. A gesture that is none of these, such as a swipe between desktops, does not count by itself.
+- **Our own input must not count.** Events that we post where the hardware's come in (`HIDEventTap`) do change those counts, so with this option we post them one step later (`SessionEventTap`), where they do not. Without the option nothing about the input changes.
+- **It does not take the mouse from the viewer.** If you have control on the phone, the agent is paused already.
+
 ## The QR code
 
 The host prints the pairing link as a QR code too, if it listens on an address that a phone can reach. Nothing else changes: it is the same link, it works once, and it goes to the terminal only. There is no code in a file or a pipe, or in a window too small for all of it.

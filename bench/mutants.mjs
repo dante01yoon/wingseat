@@ -61,7 +61,7 @@ const HOST = [
   ["keys stay down", "control.release_all();", "let _ = control;"],
   ["forgetting everyone leaves the viewer in charge", "self.lose_viewer(reins);\n            self.pending", "let _ = reins;\n            self.pending"],
   ["forgetting itself leaves the viewer in charge", "self.host.lose_viewer(self.reins);", ""],
-  ["control survives the connection", "&& self.driver == viewer", "&& (viewer, true).1"],
+  ["control survives the connection", "&& self.driver == Driver::Viewer(viewer)", "&& (viewer, true).1"],
   ["a viewer that may return stays in charge", "Instant::now());\n                self.present.store(NOBODY, Ordering::SeqCst);", "Instant::now());"],
   ["what waits is held for a device that cannot return", "if may_return && let", "if (may_return || true) && let"],
   ["a link is shown while the seat is taken", "(!seat.is_taken()).then(", "(seat.is_taken() || true).then("],

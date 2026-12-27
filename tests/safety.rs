@@ -3,6 +3,7 @@
 mod common;
 
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use common::*;
@@ -580,6 +581,54 @@ async fn the_humans_turn_pauses_the_agent() {
     viewer.send(json!({ "type": "hand_back" })).await;
     let output = read.wait_with_output().await.unwrap();
     assert_eq!((output.status.code(), output.stdout.len()), (Some(0), 0), "passes without an opinion");
+}
+
+#[tokio::test]
+async fn using_the_mac_itself_pauses_the_agent_until_the_viewer_hands_back() {
+    static USES: AtomicU32 = AtomicU32::new(7);
+    let touch = || USES.fetch_add(1, Ordering::Relaxed);
+    let recorder = Recorder::default();
+    let uses = Some((|| USES.load(Ordering::Relaxed)) as fn() -> u32);
+    let mut host = TestHost::start_on(PATIENT, Some(recorder.clone()), uses).await;
+    let link = host.link().await;
+    touch();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut viewer = Viewer::pair(&link).await;
+    viewer.send(json!({ "type": "hand_back" })).await; // Changes nothing, but brings a status.
+    let status = viewer.status(|_| true).await;
+    assert_eq!((&status["turn"], &status["is_local"]), (&json!("agent"), &json!(false)), "it was before");
+
+    let mut risky = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    touch();
+    let status = viewer.status(|status| status["turn"] == "human").await;
+    assert_eq!((&status["is_local"], &status["has_control"]), (&json!(true), &json!(false)));
+    let mut read = hook(&host.socket, "Read").await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    let click = json!({ "type": "input", "event": {
+        "kind": "button", "at": [0.5, 0.5], "button": "left", "down": true, "clicks": 1 } });
+    viewer.send(click).await;
+    viewer.settle().await;
+    assert_waits(&mut risky).await;
+    assert_waits(&mut read).await;
+    assert!(recorder.take().is_empty(), "the pause does not give the viewer the mouse");
+
+    viewer.send(json!({ "type": "hand_back" })).await;
+    assert_eq!(finish(read).await.status.code(), Some(0));
+    assert_waits(&mut risky).await;
+    viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_allowed(risky).await;
+
+    // Someone who took over from the phone keeps the mouse.
+    viewer.settle().await;
+    viewer.send(json!({ "type": "take_over" })).await;
+    viewer.status(|status| status["has_control"] == true).await;
+    touch();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let next = hook(&host.socket, "Read").await; // Brings a status.
+    let status = viewer.status(|status| status["asks"].as_array().unwrap().len() == 1).await;
+    assert_eq!((&status["is_local"], &status["has_control"]), (&json!(false), &json!(true)));
+    drop(next);
 }
 
 #[tokio::test]
