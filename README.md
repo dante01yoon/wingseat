@@ -31,7 +31,7 @@ Wingseat puts you in the seat by the wing: not flying, but you see what is going
 <table>
 <tr>
 <td width="33%" valign="top"><img src="docs/media/icons/ask.svg" width="40" alt=""><br><b>It asks from the start</b><br>Commands, edits and MCP calls wait for you, whatever permission mode the agent runs in.</td>
-<td width="33%" valign="top"><img src="docs/media/icons/deny.svg" width="40" alt=""><br><b>No answer means no</b><br>A timeout, a lost connection, a crash or nobody watching all block the action.</td>
+<td width="33%" valign="top"><img src="docs/media/icons/deny.svg" width="40" alt=""><br><b>No answer means no</b><br>A timeout, a crash, nobody watching or a connection that stays lost all block the action.</td>
 <td width="33%" valign="top"><img src="docs/media/icons/allow.svg" width="40" alt=""><br><b>Hard to allow by accident</b><br>You scroll to the end of the request, then tap twice. If the button moves, you start over.</td>
 </tr>
 <tr>
@@ -47,7 +47,7 @@ Wingseat puts you in the seat by the wing: not flying, but you see what is going
 <tr>
 <td width="33%" align="center"><img src="docs/media/takeover.gif" alt="Taking control on the phone, moving the pointer and typing"><br><b>Take over</b><br><sub>Point, click and type, in Korean too</sub></td>
 <td width="33%" align="center"><img src="docs/media/stop.gif" alt="One tap on Stop pauses the agent, the second ends it"><br><b>Stop</b><br><sub>Pause first, then end</sub></td>
-<td width="33%" align="center"><img src="docs/media/no-answer.gif" alt="The connection drops and the request is denied"><br><b>Nobody there</b><br><sub>Nothing runs</sub></td>
+<td width="33%" align="center"><img src="docs/media/no-answer.gif" alt="The connection drops. The request waits two minutes for the phone and is then denied"><br><b>Nobody there</b><br><sub>Waits two minutes, then no</sub></td>
 </tr>
 </table>
 

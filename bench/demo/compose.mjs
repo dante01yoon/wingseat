@@ -14,7 +14,7 @@ const FPS = 30;
 const TOUCH = 0.35;
 const ffmpeg = (...args) => promisify(execFile)("ffmpeg", ["-v", "error", "-y", ...args]);
 
-/** For each take: where it starts, what it says from when on, and what runs faster. */
+/** For each take: where it starts, what it says from when on, and what runs faster, 2.5 times unless it says so. */
 const PLANS = {
   hero: ({ nth }) => ({
     from: nth("card", 0) - 1.8,
@@ -33,7 +33,9 @@ const PLANS = {
   }),
   "no-answer": ({ nth }) => ({
     from: nth("card", 0) - 2.2,
-    captions: [[0, "Claude Code asks to delete a folder."], [nth("cut", 0), "Your phone loses the connection."], [nth("cut", 0) + 1.6, "No answer means no."]],
+    fast: [[nth("cut", 0) + 2.4, nth("result", 0) - 0.6, 60]],
+    captions: [[0, "Claude Code asks to delete a folder."], [nth("cut", 0), "Your phone loses the connection."], [nth("cut", 0) + 1.8, "The request waits two minutes for it."],
+      [nth("result", 0), "No answer means no."]],
   }),
 };
 
@@ -47,11 +49,10 @@ async function compose(name) {
   const plan = PLANS[name]({ nth });
   const end = nth("end", 0);
 
-  // Pieces of the take, each with its speed. A fast one is 2.5 times as fast.
-  const SPEED = 2.5;
+  // Pieces of the take, each with its speed.
   const pieces = [];
   let from = plan.from;
-  for (const [a, b] of plan.fast ?? []) { pieces.push({ from, to: a, speed: 1 }, { from: a, to: b, speed: SPEED }); from = b; }
+  for (const [a, b, speed = 2.5] of plan.fast ?? []) { pieces.push({ from, to: a, speed: 1 }, { from: a, to: b, speed }); from = b; }
   pieces.push({ from, to: end, speed: 1 });
   const length = pieces.reduce((sum, { from, to, speed }) => sum + (to - from) / speed, 0);
   const locate = (t) => {
@@ -114,7 +115,7 @@ async function compose(name) {
   await page.close();
 
   const film = (input, shift, size, result) => [
-    ...pieces.map(({ from, to, speed }, i) => `[${input}:v]trim=${Math.max(0, from - shift)}:${to - shift},setpts=(PTS-STARTPTS)/${speed},fps=${FPS}[${result}${i}]`),
+    ...pieces.map(({ from, to, speed }, i) => `[${input}:v]fps=${FPS},tpad=stop_mode=clone:stop=-1,trim=${Math.max(0, from - shift)}:${to - shift},setpts=(PTS-STARTPTS)/${speed},fps=${FPS}[${result}${i}]`),
     `${pieces.map((_, i) => `[${result}${i}]`).join("")}concat=n=${pieces.length}:v=1,scale=${size}:flags=lanczos,setsar=1[${result}]`,
   ];
   const filter = [
@@ -129,7 +130,7 @@ async function compose(name) {
   // The red of Stop covers too little to get a colour of its own, so the palette is made from frames with a patch of it.
   await ffmpeg("-i", mp4, "-vf", "fps=12,scale=800:-1:flags=lanczos,split[a][b];[a]drawbox=0:0:120:120:0xff9a96:fill,drawbox=120:0:120:120:0xd9534f:fill,palettegen=max_colors=240[p];[b][p]paletteuse=dither=none:diff_mode=rectangle", join(out, `${name}.gif`));
   rmSync(work, { recursive: true });
-  console.log(`${name}: ${length.toFixed(1)} s${plan.fast ? `, of which ${((plan.fast[0][1] - plan.fast[0][0]) / SPEED).toFixed(1)} s at ${SPEED}x` : ""}`);
+  console.log(`${name}: ${length.toFixed(1)} s${pieces.filter(({ speed }) => speed > 1).map(({ from, to, speed }) => `, of which ${((to - from) / speed).toFixed(1)} s at ${speed}x`).join("")}`);
 }
 function assertFail(why) { throw new Error(why); }
 

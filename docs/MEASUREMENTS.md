@@ -112,7 +112,7 @@ These pass too, once each per run:
 - Delete inside a syllable, at once and after a pause. ⌘ with a letter right after an open syllable.
 - Turning the phone, with and without the keyboard.
 - Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two. Its first tap pauses the host also over the open Session, and on the side with ⌘ waiting or the keyboard open.
-- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is refused. The page then comes back by itself with a picture.
+- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is held. The page then comes back by itself, with a picture and the request.
 - A reload. On the same Mac it needs a new link, as intended.
 
 The simulator lets a page in the background go on, so the script stops Safari's page process for that time.
