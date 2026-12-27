@@ -85,7 +85,6 @@ const host = start(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1
 let link;
 createInterface({ input: host.stdout }).on("line", (line) => (link = new URL(line.slice(line.indexOf("http://")))));
 const DENIED = "Blocked by Wingseat. The human denied this action.";
-const GONE = "Blocked by Wingseat. No one is watching this session, so the action was not approved.";
 /** Runs the real hook process. "ran", or why not. */
 const hook = (command, tool = "Bash") => {
   const child = start(WINGSEAT, ["hook", "--socket", socket, "claude"], ["pipe", "ignore", "pipe"]);
@@ -598,9 +597,14 @@ scenario("the app goes to the background and returns", async () => {
     await tell("home");
     freeze(true);
     await sleep(seconds * 1000);
-    if (seconds > 10) assert.equal(await hook("rm y"), GONE);
+    const waiting = seconds > 10 && hook("rm y");
     freeze(false);
     await tell("back");
+    if (waiting) {
+      await shows("1 request waited while you were away", 15_000);
+      await press("Deny");
+      assert.equal(await waiting, DENIED);
+    }
     await shows("Watching", 15_000);
     await picture();
   }
@@ -670,7 +674,7 @@ scenario("the phone is locked and unlocked", async () => {
   await tell("lock");
   freeze(true);
   await sleep(12_000);
-  assert.equal(await hook("rm z"), GONE);
+  const waiting = hook("rm z");
   await shot("locked");
   freeze(false);
   // A page on a dark screen still answers questions, so only a touch that does something tells.
@@ -680,11 +684,13 @@ scenario("the phone is locked and unlocked", async () => {
     await touch([slide([200, 868], [200, 300], { ms: 200 })]);
     await sleep(1000);
     await tell("back");
-    await shows("Watching", 15_000);
-    await press("Take control");
-    if (await shows("You have control", 3000).then(() => true, () => false)) break;
+    await shows("1 request waited while you were away", 15_000);
+    await press("Deny");
+    if (await Promise.race([waiting, sleep(3000)])) break;
     assert.ok(tries < 3, "the screen is on and unlocked");
   }
+  assert.equal(await waiting, DENIED);
+  await shows("Watching");
   await picture();
 });
 

@@ -1,7 +1,7 @@
 import { Card, show } from "./cards.js";
 import { Connection } from "./connection.js";
 import { forwardInput } from "./input.js";
-import { percentile, reloadNote, replacedNote } from "./pure.js";
+import { heldNote, percentile, reloadNote, replacedNote } from "./pure.js";
 import { forwardTouch } from "./touch.js";
 import { Modifiers, Typing } from "./typing.js";
 import { ScreenVideo } from "./video.js";
@@ -14,8 +14,8 @@ const STOP_FORGET_MS = 5000;
 const HINT_MS = 6000;
 
 const $ = (id) => document.getElementById(id);
-const [state, latency, turn, stop, session, screen, asks, details, direct, hint] =
-  ["state", "latency", "turn", "stop", "session", "screen", "asks", "details", "direct", "hint"].map($);
+const [state, latency, turn, stop, session, screen, asks, details, direct, hint, again] =
+  ["state", "latency", "turn", "stop", "session", "screen", "asks", "details", "direct", "hint", "again"].map($);
 
 let status = null;
 let device = null;
@@ -33,7 +33,7 @@ history.replaceState(null, "", location.pathname);
 // A newer link opened in this tab only changes the fragment, which does not load the page again.
 addEventListener("hashchange", () => location.reload());
 
-const isDriving = () => status?.turn === "human" && status.can_control;
+const isDriving = () => status?.has_control ?? false;
 
 const connection = new Connection(token, {
   async open() {
@@ -45,7 +45,7 @@ const connection = new Connection(token, {
   message: (message) => handlers[message.type](message),
   lost(isBusy) {
     clear();
-    state.textContent = isBusy ? "Another device is watching. Waiting for it to leave…" : "Connection lost. Waiting actions are denied. Reconnecting…";
+    state.textContent = isBusy ? "Another device is watching. Waiting for it to leave…" : "Connection lost. Requests wait two minutes at most. Reconnecting…";
     showPictureLost("reconnecting");
   },
   over: (why) =>
@@ -83,7 +83,7 @@ function clear() {
   cards.clear();
   asks.replaceChildren();
   details.close();
-  turn.hidden = stop.hidden = session.hidden = true;
+  turn.hidden = again.hidden = stop.hidden = session.hidden = true;
   document.body.classList.remove("human");
   showDriving();
   forgetStop();
@@ -105,10 +105,12 @@ function render(next) {
   document.body.classList.toggle("human", isHuman);
   showDriving();
   state.textContent = isHuman
-    ? status.can_control ? "You have control, agent paused." : "The agent is paused."
-    : status.asks.length ? "The agent is waiting for you." : "Watching. The agent may act.";
+    ? isDriving() ? "You have control, agent paused." : "The agent is paused."
+    : status.asks.length ? heldNote(status.asks) ?? "The agent is waiting for you." : "Watching. The agent may act.";
   const waiting = isHuman && status.asks.length ? ` (${status.asks.length} waiting)` : "";
   turn.textContent = isHuman ? `Hand back${waiting}` : status.can_control ? "Take control" : "Pause agent";
+  // After an interruption the agent is still paused, but the mouse is not ours any more.
+  again.hidden = !isHuman || !status.can_control || isDriving();
   turn.hidden = stop.hidden = session.hidden = false;
   renderAsks(isHuman);
   if (details.open) connection.send("session");
@@ -174,6 +176,11 @@ turn.onclick = () => {
   // The next tap on Stop has to pause the agent again.
   if (isHuman) forgetStop();
   turn.blur();
+};
+
+again.onclick = () => {
+  connection.send("take_over");
+  again.blur();
 };
 
 /** When Stop was first tapped, if a second tap would end the session. */

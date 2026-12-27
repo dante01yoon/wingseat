@@ -27,6 +27,7 @@ export class Card {
   #arming;
   #place;
   #isHeld = false;
+  #wasAway;
   /** Set between the first tap and the second. */
   #confirm = null;
   #isPausing = false;
@@ -38,6 +39,7 @@ export class Card {
    * @param {(allow: boolean) => void} decide
    */
   constructor(template, ask, decide) {
+    this.#wasAway = ask.was_held ? "Waited for you. " : "";
     this.element = template.content.firstElementChild.cloneNode(true);
     const part = (selector) => this.element.querySelector(selector);
     show(part("h2"), heading(ask));
@@ -88,9 +90,9 @@ export class Card {
 
   tick() {
     const seconds = Math.max(0, Math.ceil((this.#expires - performance.now()) / 1000));
-    this.element.querySelector(".clock").textContent = this.#isHeld
+    this.element.querySelector(".clock").textContent = this.#wasAway + (this.#isHeld
       ? "On hold. The clock restarts when you hand back."
-      : `Denied automatically in ${seconds} s`;
+      : `Denied automatically in ${seconds} s`);
     this.#look();
   }
 

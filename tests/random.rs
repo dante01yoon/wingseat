@@ -1,17 +1,18 @@
 //! Random sessions against the gate, judged by a model that shares no code and no idea with it.
 //!
 //! The gate keeps state and updates it. The model keeps only the history, and for every call reads
-//! it from the start: was this very call allowed by the human, in time, during the agent's turn,
-//! with the viewer there from the question to the start of the action?
+//! it from the start: was this very call allowed by the human, in time, during the agent's turn, as it
+//! was shown since the viewer last came, and did they stay until the action started?
 //!
 //! `WINGSEAT_SEED=n cargo test --test random` replays one session. bench/mutants.mjs breaks the gate
 //! in many ways and checks that this test notices each one.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use tokio::sync::oneshot::{self, error::TryRecvError};
-use wingseat::gate::{AskId, Gate, Purpose, ToolCall, Vendor, Verdict};
+use wingseat::gate::{AskId, Gate, Purpose, Question, ToolCall, Vendor, Verdict};
 
 const SESSIONS: u64 = 5000;
 const WORKERS: usize = 4;
@@ -19,19 +20,28 @@ const STEPS: usize = 80;
 const PATIENCE: u64 = 1000;
 const MOST_ASKS: usize = 32;
 const MOST_BYTES: usize = 1 << 20;
-/// What the gate counts for a call without arguments: "Bash" or "Read", "/" and "null".
-const SMALL: usize = 9;
+/// What the gate counts for a call without arguments: "Bash" or "Read", "/00000" and "null".
+const SMALL: usize = 14;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Event {
-    Ask { routine: bool, bytes: usize },
-    Decide { id: AskId, allow: bool },
+    Ask {
+        routine: bool,
+        bytes: usize,
+    },
+    /// `names` is the call that this question stands for on the screen, if any.
+    Decide {
+        question: Question,
+        names: Option<AskId>,
+        allow: bool,
+    },
     Withdraw(AskId),
     Deliver(AskId),
     TakeOver,
     HandBack,
     ViewerLost,
-    ViewerPaired,
+    ViewerAway,
+    ViewerPaired(u32),
     Stop,
     Tick,
 }
@@ -51,49 +61,85 @@ struct Past {
     event: Event,
 }
 
-/// Whether someone watched, and whether they had the turn, at the end of this history.
-fn situation(history: &[Past]) -> (bool, bool) {
-    let (mut watched, mut paused) = (false, false);
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Viewer {
+    Nobody,
+    Here(u32),
+    /// This device left then, and could still come back.
+    Away(u32, u64),
+}
+
+/// Who watched at the end of this history, and whether they had the turn.
+fn situation(history: &[Past], now: u64) -> (Viewer, bool) {
+    let (mut viewer, mut paused) = (Viewer::Nobody, false);
     for past in history {
-        match past.event {
-            Event::Stop => return (false, false),
-            Event::ViewerPaired => watched = true,
-            Event::ViewerLost => watched = false,
+        match (past.event, viewer) {
+            (Event::Stop, _) => return (Viewer::Nobody, false),
+            (Event::ViewerPaired(device), Viewer::Nobody | Viewer::Away(..)) => viewer = Viewer::Here(device),
+            (Event::ViewerLost, _) => viewer = Viewer::Nobody,
+            (Event::ViewerAway, Viewer::Here(device)) => viewer = Viewer::Away(device, past.at),
             // Only someone who is there can press a button. The effect stays when they leave.
-            Event::TakeOver if watched => paused = true,
-            Event::HandBack if watched => paused = false,
+            (Event::TakeOver, Viewer::Here(_)) => paused = true,
+            (Event::HandBack, Viewer::Here(_)) => paused = false,
             _ => {}
         }
     }
-    (watched, paused)
+    match viewer {
+        Viewer::Away(_, since) if now >= since + PATIENCE => (Viewer::Nobody, paused),
+        _ => (viewer, paused),
+    }
 }
 
 fn fate(history: &[Past], asked: usize, id: AskId) -> Fate {
     let Event::Ask { routine, .. } = history[asked].event else { unreachable!() };
-    let (watched, mut paused) = situation(&history[..asked]);
-    if !watched {
+    let (mut viewer, mut paused) = situation(&history[..asked], history[asked].at);
+    if viewer == Viewer::Nobody {
         return Fate::Over;
     }
-    if routine && !paused {
+    if routine && !paused && matches!(viewer, Viewer::Here(_)) {
         return Fate::NotAsked;
     }
     let mut allowed = false;
     let mut clock_started = history[asked].at;
+    let mut was_held = false;
     for past in &history[asked + 1..] {
-        if !allowed && !paused && past.at >= clock_started + PATIENCE {
+        let is_ticking = !paused || matches!(viewer, Viewer::Away(..));
+        if !allowed && is_ticking && past.at >= clock_started + PATIENCE {
             return Fate::Over;
         }
-        match past.event {
-            Event::ViewerLost | Event::Stop => return Fate::Over,
-            Event::Withdraw(which) | Event::Deliver(which) if which == id => return Fate::Over,
-            Event::Decide { id: which, allow } if which == id && !allowed => match (allow, paused) {
+        if matches!(viewer, Viewer::Away(_, since) if past.at >= since + PATIENCE) {
+            return Fate::Over;
+        }
+        match (past.event, viewer) {
+            (Event::ViewerLost | Event::Stop, _) => return Fate::Over,
+            (Event::Withdraw(which) | Event::Deliver(which), _) if which == id => return Fate::Over,
+            (Event::ViewerPaired(device), Viewer::Away(left, _)) => {
+                if device != left {
+                    return Fate::Over;
+                }
+                viewer = Viewer::Here(device);
+                was_held = true;
+                if routine && !paused {
+                    return Fate::NotAsked;
+                }
+            }
+            (_, Viewer::Away(..)) => {}
+            (Event::ViewerAway, _) if allowed => return Fate::Over,
+            (Event::ViewerAway, Viewer::Here(device)) => {
+                viewer = Viewer::Away(device, past.at);
+                if paused && !was_held {
+                    clock_started = past.at;
+                }
+            }
+            (Event::Decide { names, allow, .. }, _) if names == Some(id) && !allowed => match (allow, paused)
+            {
                 (false, _) => return Fate::Over,
                 (true, false) => allowed = true,
                 (true, true) => {}
             },
-            Event::TakeOver if allowed => return Fate::Over,
-            Event::TakeOver => paused = true,
-            Event::HandBack if paused => {
+            (Event::TakeOver, _) if allowed => return Fate::Over,
+            (Event::TakeOver, _) => (paused, clock_started) = (true, past.at),
+            (Event::HandBack, _) if paused => {
                 paused = false;
                 clock_started = past.at;
                 if routine {
@@ -122,6 +168,8 @@ impl Dice {
 struct Hook {
     asked: usize,
     id: AskId,
+    /// Of its own, so that we know which call a card on the screen is about.
+    folder: String,
     answer: oneshot::Receiver<Verdict>,
     /// The gate said allow, and the hook has not picked it up yet.
     told_to_run: bool,
@@ -142,6 +190,10 @@ fn session(seed: u64, tally: &mut Tally) {
     let mut history: Vec<Past> = Vec::new();
     let mut hooks: Vec<Hook> = Vec::new();
     let mut last_id: AskId = 0;
+    let mut last_question: Question = 0;
+    // How often a viewer has come, and at which of these times each question was on the screen.
+    let mut visits = 0;
+    let mut shown_at: BTreeMap<Question, u32> = BTreeMap::new();
     // Some sessions flood the gate with questions, the rest look like an ordinary one.
     let flood = dice.roll(8) == 0;
     // A few make large ones, of which exactly four quarters fit.
@@ -151,7 +203,7 @@ fn session(seed: u64, tally: &mut Tally) {
         // Often no time at all, often exactly the limit.
         now += [0, 0, 0, 0, 1, 1, 90, 400, PATIENCE - 1, PATIENCE][dice.roll(10) as usize];
         let clock = start + Duration::from_millis(now);
-        // Mostly the newest calls, but also old ones and ones that nobody has made yet.
+        // Mostly the newest ones, but also old ones and ones that do not exist yet.
         let reach = [4, 6, 40][dice.roll(3) as usize];
         let some_id = (last_id + 2).saturating_sub(dice.roll(reach));
         let event = match dice.roll(if flood { 80 } else { 40 }) {
@@ -160,7 +212,18 @@ fn session(seed: u64, tally: &mut Tally) {
                 let bytes = if quarters == 0 { SMALL } else { quarters * MOST_BYTES / 4 };
                 Event::Ask { routine: dice.roll(4) == 0, bytes }
             }
-            8..=17 => Event::Decide { id: some_id, allow: dice.roll(4) != 0 },
+            8..=17 => {
+                let asks = gate.status(clock).map(|status| status.asks).unwrap_or_default();
+                for ask in &asks {
+                    let first = *shown_at.entry(ask.id).or_insert(visits);
+                    assert_eq!(first, visits, "an old answer would fit question {}; seed {seed}", ask.id);
+                }
+                last_question = asks.last().map_or(last_question, |ask| ask.id.max(last_question));
+                let question = (last_question + 2).saturating_sub(dice.roll(reach));
+                let folder = asks.iter().find(|ask| ask.id == question).map(|ask| &ask.cwd);
+                let names = folder.map(|folder| hooks.iter().find(|hook| hook.folder == *folder).unwrap().id);
+                Event::Decide { question, names, allow: dice.roll(4) != 0 }
+            }
             18..=24 => match hooks.iter().find(|hook| hook.told_to_run) {
                 Some(hook) => Event::Deliver(hook.id),
                 None => Event::Tick,
@@ -168,8 +231,9 @@ fn session(seed: u64, tally: &mut Tally) {
             25 => Event::Withdraw(some_id),
             26..=27 => Event::TakeOver,
             28..=31 => Event::HandBack,
-            32 if dice.roll(2) == 0 => Event::ViewerLost,
-            33..=36 => Event::ViewerPaired,
+            32 if dice.roll(4) == 0 => Event::ViewerLost,
+            32 => Event::ViewerAway,
+            33..=36 => Event::ViewerPaired(if dice.roll(4) == 0 { 2 } else { 1 }),
             37 if dice.roll(8) == 0 => Event::Stop,
             _ => Event::Tick,
         };
@@ -182,7 +246,8 @@ fn session(seed: u64, tally: &mut Tally) {
             let sizes: Vec<_> = sizes.collect();
             sizes.len() >= MOST_ASKS || sizes.iter().sum::<usize>() + bytes > MOST_BYTES
         };
-        let (watched, paused) = situation(&history);
+        let (viewer, paused) = situation(&history, now);
+        let (is_here, is_nobody) = (matches!(viewer, Viewer::Here(_)), viewer == Viewer::Nobody);
         let full = if let Event::Ask { bytes, .. } = event {
             history.push(Past { at: now, event: Event::Tick });
             is_too_much(&history, bytes)
@@ -203,34 +268,36 @@ fn session(seed: u64, tally: &mut Tally) {
                 tally.asks += 1;
                 let (tx, mut answer) = oneshot::channel();
                 let tool = if routine { "Read" } else { "Bash" };
+                let folder = format!("/{:05}", history.len());
                 let call = ToolCall {
                     vendor: Vendor::Claude,
                     purpose: Purpose::Run,
                     tool: tool.into(),
-                    // A string of its own length, two quotes, and the other five characters.
-                    input: if bytes == SMALL { Value::Null } else { "x".repeat(bytes - 7).into() },
-                    cwd: "/".into(),
+                    // A string of its own length, two quotes, and the other ten characters.
+                    input: if bytes == SMALL { Value::Null } else { "x".repeat(bytes - 12).into() },
+                    cwd: folder.clone(),
                 };
                 match gate.ask(call, tx, clock) {
                     Some(id) => {
-                        assert!(watched && !full && (paused || !routine), "it waits; {}", context(&history));
+                        let waits = !is_nobody && !full && (!is_here || paused || !routine);
+                        assert!(waits, "it waits; {}", context(&history));
                         assert!(id > last_id, "ids are never reused; {}", context(&history));
                         last_id = id;
-                        hooks.push(Hook { asked: history.len() - 1, id, answer, told_to_run: false });
+                        hooks.push(Hook { asked: history.len() - 1, id, folder, answer, told_to_run: false });
                     }
                     None => match answer.try_recv() {
                         Ok(Verdict::Pass) => {
-                            assert!(watched && !paused && routine, "it passes; {}", context(&history));
+                            assert!(is_here && !paused && routine, "it passes; {}", context(&history));
                         }
                         Ok(Verdict::Deny(_)) => {
                             tally.refused += 1;
-                            assert!(!watched || full, "it is denied; {}", context(&history));
+                            assert!(is_nobody || full, "it is denied; {}", context(&history));
                         }
                         other => panic!("{other:?} without a question; {}", context(&history)),
                     },
                 }
             }
-            Event::Decide { id, allow } => gate.decide(id, allow, clock),
+            Event::Decide { question, allow, .. } => gate.decide(question, allow, clock),
             Event::Withdraw(id) => {
                 gate.withdraw(id);
                 hooks.retain(|hook| hook.id != id);
@@ -247,7 +314,13 @@ fn session(seed: u64, tally: &mut Tally) {
             Event::TakeOver => gate.take_over(clock),
             Event::HandBack => gate.hand_back(clock),
             Event::ViewerLost => gate.viewer_lost(),
-            Event::ViewerPaired => gate.viewer_paired(),
+            Event::ViewerAway => {
+                gate.viewer_away(if let Viewer::Here(device) = viewer { device } else { 1 }, clock);
+            }
+            Event::ViewerPaired(device) => {
+                visits += u32::from(!is_here);
+                gate.viewer_paired(device, clock);
+            }
             Event::Stop => gate.stop(),
             Event::Tick => drop(gate.expire(clock)),
         }

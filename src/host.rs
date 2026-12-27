@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use tokio::net::TcpListener;
@@ -14,7 +14,7 @@ use tokio::time::timeout;
 
 use crate::auth::{Arrival, Authority, DeviceId, DeviceStatus, Pairing, Seat};
 use crate::awake::Awake;
-use crate::gate::{AskId, Gate, Status, ToolCall, Verdict};
+use crate::gate::{AskId, Gate, Question, Status, ToolCall, Verdict};
 use crate::input::{InputEvent, InputSink};
 use crate::log::Log;
 use crate::media::Source;
@@ -30,7 +30,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// The action log is kept next to it.
     pub socket: PathBuf,
-    /// How long an approval waits before it is denied.
+    /// How long an approval waits before it is denied, and how long a viewer may be away before nothing
+    /// waits for it any more.
     pub patience: Duration,
     pub source: Source,
     /// `None` is view-only: there is then nothing in the process that could inject input.
@@ -68,6 +69,14 @@ struct Reins {
     control: Option<Box<dyn InputSink>>,
     /// The latest viewer. Never reused.
     latest: ViewerId,
+    /// Who took control last. A viewer that comes back finds the pause, but has to take control again.
+    driver: ViewerId,
+}
+
+impl Reins {
+    fn has_control(&self, viewer: ViewerId) -> bool {
+        self.control.is_some() && self.gate.is_humans_turn() && self.driver == viewer
+    }
 }
 
 /// What the present viewer may do. [`Host::as_viewer`] is the only source, and it holds the locks that
@@ -86,23 +95,24 @@ impl Viewing<'_> {
         &mut self.reins.gate
     }
 
-    pub(crate) fn decide(&mut self, id: AskId, allow: bool) {
-        self.gate().decide(id, allow, Instant::now());
+    pub(crate) fn decide(&mut self, question: Question, allow: bool) {
+        self.gate().decide(question, allow, Instant::now());
     }
 
     pub(crate) fn take_over(&mut self) {
         self.gate().take_over(Instant::now());
+        self.reins.driver = self.viewer;
     }
 
     pub(crate) fn hand_back(&mut self) {
         self.gate().hand_back(Instant::now());
     }
 
-    /// Input needs both grants: control at the Mac, and the turn taken in the browser. Anything else
-    /// is dropped, because a few events can still be in flight right after handing back.
+    /// Input needs both grants: control at the Mac, and the turn taken over this connection. Anything
+    /// else is dropped, because a few events can still be in flight right after handing back.
     pub(crate) fn input(&mut self, event: InputEvent) {
-        if let Some(control) = &mut self.reins.control
-            && self.reins.gate.is_humans_turn()
+        if self.reins.has_control(self.viewer)
+            && let Some(control) = &mut self.reins.control
         {
             control.send(event, &|| self.host.is_present(self.viewer));
         }
@@ -179,7 +189,7 @@ impl Host {
             can_control: control.is_some(),
             present: AtomicU64::new(NOBODY),
             pending_revokes: AtomicUsize::new(0),
-            reins: Mutex::new(Reins { gate: Gate::new(patience), control, latest: NOBODY }),
+            reins: Mutex::new(Reins { gate: Gate::new(patience), control, latest: NOBODY, driver: NOBODY }),
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
             log,
@@ -274,8 +284,12 @@ impl Host {
 
     /// For the agent. It can ask, give up, and collect an answer.
     pub(crate) fn ask(&self, call: ToolCall, verdict: oneshot::Sender<Verdict>) -> Option<AskId> {
-        let id = self.reins(|reins| reins.gate.ask(call, verdict, Instant::now()));
+        let (id, held) =
+            self.reins(|reins| (reins.gate.ask(call, verdict, Instant::now()), reins.gate.held()));
         self.changed();
+        if id.is_some() {
+            say_held(held);
+        }
         id
     }
 
@@ -288,10 +302,11 @@ impl Host {
         self.reins(|reins| reins.gate.deliver(id))
     }
 
-    /// `None` if this is not the viewer any more.
-    pub(crate) fn status(&self, viewer: ViewerId) -> Option<Status> {
+    /// Also says whether this viewer has the mouse and keyboard. `None` if it is not the viewer any more.
+    pub(crate) fn status(&self, viewer: ViewerId) -> Option<(Status, bool)> {
         let reins = self.reins.lock().unwrap();
-        self.is_present(viewer).then(|| reins.gate.status(Instant::now())).flatten()
+        let status = self.is_present(viewer).then(|| reins.gate.status(Instant::now())).flatten()?;
+        Some((status, reins.has_control(viewer)))
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
@@ -301,9 +316,9 @@ impl Host {
     /// The only way to become the viewer. `sit` says whether this browser gets the seat.
     fn admit(&self, sit: impl FnOnce(&mut Seat) -> Arrival) -> Result<ViewerId, Arrival> {
         self.seat_and_reins(|seat, reins| match sit(seat) {
-            Arrival::Seated(_) => {
+            Arrival::Seated(device) => {
                 self.pairing.retire();
-                reins.gate.viewer_paired();
+                reins.gate.viewer_paired(device, Instant::now());
                 reins.latest += 1;
                 self.present.store(reins.latest, Ordering::SeqCst);
                 Ok(reins.latest)
@@ -373,12 +388,21 @@ impl Host {
         !self.is_revoking() && self.present.load(Ordering::SeqCst) == viewer
     }
 
-    /// Frees the seat. Only for the connection that has it, once.
-    pub(crate) fn leave(&self) {
-        self.seat_and_reins(|seat, reins| {
-            self.lose_viewer(reins);
+    /// Frees the seat. Only for the connection that has it, once. If the device may come back, what waits
+    /// is held for it.
+    pub(crate) fn leave(&self, may_return: bool) {
+        let held = self.seat_and_reins(|seat, reins| {
+            if may_return && let Some(device) = seat.watching() {
+                reins.gate.viewer_away(device.id, Instant::now());
+                self.present.store(NOBODY, Ordering::SeqCst);
+            } else {
+                self.lose_viewer(reins);
+            }
+            let is_back = seat.is_wanted_back();
             seat.stand_up(Instant::now());
+            reins.gate.held().filter(|_| !is_back)
         });
+        say_held(held);
     }
 
     /// The device in the seat and what it can come back with. `None` if it was forgotten since it sat
@@ -445,10 +469,32 @@ impl Host {
     }
 }
 
+/// For the person at the Mac. Says nothing of what is asked, because the agent chose those words.
+fn say_held(held: Option<(usize, Instant)>) {
+    let Some((count, until)) = held else { return };
+    let what = if count == 1 { "1 request is".into() } else { format!("{count} requests are") };
+    let until = clock_time(SystemTime::now() + until.saturating_duration_since(Instant::now()));
+    eprintln!(
+        "{what} held until {until}, in case the paired device comes back. Without an answer, that is a no."
+    );
+}
+
+/// As a clock on this Mac shows it.
+fn clock_time(at: SystemTime) -> String {
+    let seconds = at.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs() as libc::time_t;
+    // SAFETY: `tm` is plain data, for which zeros are valid, and both pointers live through the call.
+    let time = unsafe {
+        let mut time: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&seconds, &mut time);
+        time
+    };
+    format!("{:02}:{:02}:{:02}", time.tm_hour, time.tm_min, time.tm_sec)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gate::{Purpose, Vendor};
+    use crate::gate::{Purpose, Turn, Vendor};
     use crate::input::Injector;
     use objc2_core_foundation::CGRect;
     use objc2_core_graphics::{CGEvent, CGEventField};
@@ -566,8 +612,9 @@ mod tests {
         assert_eq!((events[0].0, events[5].0), (SHIFT, SHIFT));
         assert!(host.as_viewer(viewer, |_| ()).is_none());
 
-        host.leave();
+        host.leave(true);
         let next = pair(&host);
+        host.as_viewer(next, |viewing| viewing.take_over());
         host.as_viewer(next, KEY);
         assert_eq!(typed.try_iter().count(), 2, "the next viewer can type");
     }
@@ -579,13 +626,13 @@ mod tests {
         host.as_viewer(old, |viewing| viewing.take_over());
         let (_, secret) = host.seated().unwrap();
         host.request_revoke();
-        host.leave();
+        host.leave(true);
         let back = host.come_back(&secret, Some(HOME)).await.unwrap();
         assert!(!host.is_present(back) && host.status(back).is_none());
         assert_eq!(host.as_viewer(back, KEY), None);
         host.complete_revoke(Seat::forget_all);
         assert!(!host.is_present(back));
-        host.leave();
+        host.leave(true);
         assert_eq!(host.come_back(&secret, Some(HOME)).await, Err(Arrival::Unknown));
         assert!(mac.seen().iter().all(|seen| *seen == "release"));
         assert!(host.is_present(pair(&host)), "and then it is over");
@@ -625,13 +672,13 @@ mod tests {
         assert!(!host.is_present(first));
         assert_eq!(host.as_viewer(first, |viewing| viewing.stop()), None);
         host.complete_revoke(Seat::forget_all);
-        host.leave();
+        host.leave(true);
 
         let second = pair(&host);
         assert!(!host.is_present(second), "one more is pending");
         assert!(host.status(second).is_none());
         host.complete_revoke(Seat::forget_all);
-        host.leave();
+        host.leave(true);
         assert!(!host.is_stopped() && host.is_present(pair(&host)));
     }
 
@@ -660,12 +707,58 @@ mod tests {
         assert_eq!(mac.seen(), ["release"]);
     }
 
+    #[tokio::test]
+    async fn a_device_that_comes_back_finds_the_pause_but_has_to_take_control_again() {
+        let (host, mac) = Unlucky::mac("again");
+        let viewer = pair(&host);
+        host.as_viewer(viewer, |viewing| viewing.take_over());
+        assert!(host.status(viewer).unwrap().1);
+        let (_, secret) = host.seated().unwrap();
+        host.leave(true);
+        let back = host.come_back(&secret, Some(HOME)).await.unwrap();
+        let (status, has_control) = host.status(back).unwrap();
+        assert_eq!((status.turn, has_control), (Turn::Human, false));
+        host.as_viewer(back, KEY);
+        assert_eq!(mac.seen(), ["release"]);
+        host.as_viewer(back, |viewing| viewing.take_over());
+        host.as_viewer(back, KEY);
+        assert_eq!(mac.seen(), ["input"]);
+    }
+
+    #[test]
+    fn a_device_that_cannot_come_back_leaves_nothing_waiting() {
+        let host = Host::for_test("no-way-back", None);
+        pair(&host);
+        let (_, mut verdict) = ask(&host);
+        host.leave(false);
+        assert!(matches!(verdict.try_recv(), Ok(Verdict::Deny(_))));
+    }
+
+    /// Ctrl-\ is pressed, and waits for the locks while the phone leaves, or after it has left.
+    #[test]
+    fn nothing_is_held_for_a_device_that_is_being_forgotten() {
+        for is_pending in [true, false] {
+            let host = Host::for_test("held-revoke", None);
+            pair(&host);
+            let (_, mut verdict) = ask(&host);
+            if is_pending {
+                host.request_revoke();
+                host.leave(true);
+            } else {
+                host.leave(true);
+                assert!(verdict.try_recv().is_err(), "it is held");
+                host.forget_all();
+            }
+            assert!(matches!(verdict.try_recv(), Ok(Verdict::Deny(_))));
+        }
+    }
+
     #[test]
     fn a_viewer_that_left_has_let_go() {
         let (host, mac) = Unlucky::mac("left");
         let viewer = pair(&host);
         host.as_viewer(viewer, |viewing| viewing.take_over());
-        host.leave();
+        host.leave(true);
         assert_eq!(host.as_viewer(viewer, KEY), None);
         assert_eq!(mac.seen(), ["release"]);
     }
@@ -676,10 +769,11 @@ mod tests {
         let old = pair(&host);
         host.as_viewer(old, |viewing| viewing.take_over());
         host.forget_all();
-        host.leave();
+        host.leave(true);
         let new = pair(&host);
+        host.as_viewer(new, |viewing| viewing.take_over());
         host.as_viewer(new, KEY);
-        assert_eq!(mac.seen(), ["release", "input"], "the pause has stayed, and the old keys are up");
+        assert_eq!(mac.seen(), ["release", "input"], "the old keys are up");
         let late: [fn(&mut Viewing); 7] = [
             KEY,
             |viewing| viewing.stop(),
@@ -707,7 +801,7 @@ mod tests {
         assert_eq!(host.new_token(), None);
         let token = host.pairing.renew();
         assert!(host.pair(&token, "iPad", HOME).is_err());
-        host.leave();
+        host.leave(true);
         assert!(host.pair(&token, "iPad", HOME).is_ok());
     }
 
@@ -718,7 +812,7 @@ mod tests {
         host.forget_all();
         assert_eq!(host.as_viewer(viewer, |viewing| viewing.stop()), None);
         assert!(!host.is_stopped());
-        host.leave();
+        host.leave(true);
         assert_eq!(host.as_viewer(pair(&host), |viewing| viewing.stop()), Some(()));
         assert!(host.is_stopped());
     }

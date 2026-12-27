@@ -47,7 +47,7 @@ Wingseat puts you in the seat by the wing: not flying, but you see what is going
 <tr>
 <td width="33%" align="center"><img src="docs/media/takeover.gif" alt="Taking control on the phone, moving the pointer and typing"><br><b>Take over</b><br><sub>Point, click and type, in Korean too</sub></td>
 <td width="33%" align="center"><img src="docs/media/stop.gif" alt="One tap on Stop pauses the agent, the second ends it"><br><b>Stop</b><br><sub>Pause first, then end</sub></td>
-<td width="33%" align="center"><img src="docs/media/no-answer.gif" alt="The connection drops and the request is denied"><br><b>Nobody there</b><br><sub>The request is denied</sub></td>
+<td width="33%" align="center"><img src="docs/media/no-answer.gif" alt="The connection drops and the request is denied"><br><b>Nobody there</b><br><sub>Nothing runs</sub></td>
 </tr>
 </table>
 
@@ -135,7 +135,7 @@ Both agents can ask a hook before they use a tool. Wingseat is that hook. It ask
 <details>
 <summary><b>What changes for the agent</b></summary>
 
-Claude Code can read files freely. Codex reads with shell commands, so it asks for those too. Everything else waits for you, whatever permission mode the agent runs in. If you deny, do not answer within two minutes, or lose the connection, the action does not run.
+Claude Code can read files freely. Codex reads with shell commands, so it asks for those too. Everything else waits for you, whatever permission mode the agent runs in. If you deny, or do not answer within two minutes, the action does not run.
 
 Two things work differently from starting the agent yourself, because [what you approve must be what runs](docs/THREAT_MODEL.md#what-is-approved-is-what-runs):
 
@@ -158,14 +158,18 @@ Two things work differently from starting the agent yourself, because [what you 
 <details>
 <summary><b>When the connection drops</b></summary>
 
-If the connection drops, the page comes back by itself. Requests that were waiting stay denied. A reload works too if the page is on another device over Tailscale. A phone may reload a page that was long in the background. Do not open that address on the Mac through a proxy on another device: [the agent could read the stored secret](docs/THREAT_MODEL.md#coming-back-without-a-new-link). In a browser on the Mac itself, a reload needs the new link that the host prints. On a LAN address, or if the `tailscale` command is missing, every interruption does. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
+If the connection drops, nothing can be allowed until the page is back, which it does by itself. Requests wait for that same device, each for two minutes from when the agent asked, and none for longer than two minutes after you left. The host's terminal says until when. An Allow that had not gone through does not count: the request is there again, or it was denied. The agent stays paused if you had paused it, but you have to take control again.
+
+If another device connects first, what waited for yours is denied. A reload works too if the page is on another device over Tailscale. A phone may reload a page that was long in the background. Do not open that address on the Mac through a proxy on another device: [the agent could read the stored secret](docs/THREAT_MODEL.md#coming-back-without-a-new-link). In a browser on the Mac itself, a reload needs the new link that the host prints. On another device over a LAN address, or if the `tailscale` command is missing, every interruption needs one, and what was waiting is denied at once. [Why](docs/THREAT_MODEL.md#coming-back-without-a-new-link).
 
 </details>
 
 ## Safety
 
 > [!WARNING]
-> **Keep the page open on your phone.** There are no notifications yet. About 10 seconds after you lock the phone or switch apps, Wingseat counts you as gone and denies what the agent asks. [This is first on the roadmap](docs/ROADMAP.md).
+> **Look at your phone every two minutes.** There are no notifications yet, so with the phone locked or in another app nothing tells you that the agent asks. Its requests wait for up to two minutes. Open the page again in that time, and they are there. If you stay away for longer, everything is denied until you return. [Notifications are next on the roadmap](docs/ROADMAP.md).
+>
+> **This needs Tailscale.** On a plain LAN address, or if the `tailscale` command is missing, the page cannot come back by itself. About 10 seconds after you lock the phone, what waits is denied, and you need a new link.
 >
 > **Keep a laptop's lid open.** Wingseat stops your Mac from falling asleep by itself while an agent runs. Closing the lid still puts it to sleep, and so does an empty battery.
 
@@ -175,7 +179,7 @@ If the connection drops, the page comes back by itself. Requests that were waiti
 | What we checked | Result |
 |---|---|
 | Random sessions against the gate in CI | 5,000 sessions, 0 actions let through that were not allowed ([method](docs/MEASUREMENTS.md#random-sessions)) |
-| Deliberate bugs put into the gate and viewer checks | 45 of 45 noticed by a test |
+| Deliberate bugs put into the gate and viewer checks | 59 of 59 noticed by a test |
 | Real Claude Code and Codex: allow, deny, stop, crash, tricks | 16 of 16 scenarios pass |
 | The phone page in Safari in the iOS Simulator | 24 of 24 scenarios pass |
 | Pressing **Take control** until the agent is held, from another Mac over Tailscale | 46 to 57 ms, p95 |
@@ -275,8 +279,9 @@ node --test scripts/install.test.mjs   # the installer, after cargo build --rele
 node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop, host killed, tricks
 node bench/phone.mjs             # touch, typing, layout, two-tap approval, reconnecting, in a pretend iPhone
 node bench/ios.mjs               # the same and more in Safari in the iOS Simulator, with real touches and keyboards
+node bench/away.mjs              # a phone that loses its connection while a request waits; --too-long takes two minutes
 node bench/reload.mjs            # what a reload does; --view on another device
-node bench/mutants.mjs           # breaks the gate and the viewer checks in 45 ways; a test must notice each
+node bench/mutants.mjs           # breaks the gate and the viewer checks in 59 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle

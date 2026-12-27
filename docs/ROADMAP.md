@@ -6,11 +6,12 @@ One question decides the order: **does it help you answer the agent well when yo
 
 ## 1. Reach the person
 
-Today the promise breaks here. You have to keep the page open.
+Today the promise breaks here. You have to look at the page to learn that something waits.
 
 | Gap | Plan | Done when |
 |---|---|---|
-| A locked phone means a denial about 10 seconds later, and nothing tells you | Notify the phone and hold the request for a limited time, two minutes to begin with. Still no answer, still a no. The notification only says that something waits: no command and no Allow button, because you must see the whole request | On a locked iPhone, 20 of 20 requests notify within 10 s, and opening one shows the live request. No action runs without an Allow, also when the notification is late, lost or opened twice |
+| A phone that comes back too late finds a denial | Built: the request [is held](DESIGN.md#holding-what-waits) for up to two minutes for the device that left, over Tailscale. Still to do: try it on a real iPhone | On a real iPhone, a request asked before or after the lock can be answered on return within the two minutes, 20 of 20 |
+| Nothing tells you that a request waits | Notify the phone. The notification only says that something waits: no command and no Allow button, because you must see the whole request | On a locked iPhone, 20 of 20 requests notify within 10 s, and opening one shows the live request. No action runs without an Allow, also when the notification is late, lost or opened twice |
 | The Mac falls asleep | Built: it [stays awake](DESIGN.md#staying-awake) while an agent runs under Wingseat, and nothing is left after Stop, a crash or a normal end (`tests/awake.rs`). Still to do: watch it on a Mac that would otherwise have gone to sleep | An agent idle for longer than the sleep setting still reaches the phone |
 | macOS does not know who made the build | Sign and notarize the release | A copy downloaded with a browser opens without a workaround |
 

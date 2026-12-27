@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { centre, Clock, cover, fit, follow, gain, heading, keepInView, nearestPoint, Patience, percentile, project, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
+import { centre, Clock, cover, fit, follow, gain, heading, heldNote, keepInView, nearestPoint, Patience, percentile, project, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
 
 test("hidden and reordering characters become marks that text cannot imitate", () => {
   assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
@@ -97,4 +97,12 @@ test("a replaced page suggests a reload only where a reload works", () => {
     assert.match(replacedNote(wayBack), /newest link/);
     assert.doesNotMatch(replacedNote(wayBack), /reload/);
   }
+});
+
+test("what waited while the phone was away is counted", () => {
+  const [held, fresh] = [{ was_held: true }, { was_held: false }];
+  assert.deepEqual(
+    [[], [fresh], [held, fresh], [held, held]].map(heldNote),
+    [null, null, "1 request waited while you were away.", "2 requests waited while you were away."],
+  );
 });

@@ -17,9 +17,11 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 `Gate` in `src/gate.rs` is a state machine without I/O. A waiting call is an entry that owns the only sender for its answer. Remove the entry for any reason, and the hook sees a closed channel, which it treats as a denial. Only one line in the program can send Allow, and only one can deliver it.
 
-`Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back.
+`Turn` is `Agent` or `Human`. Pausing and controlling are the same value, so no state exists in which the human is clicking while the agent acts. The turn outlives the viewer. If your phone loses its network while you have control, the agent does not get to continue when it comes back. The mouse and keyboard belong to the connection that took them, so you take control again.
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 26 ways, one at a time, and the test notices each one. It does the same with 19 ways to break the checks on who may act and see, for the unit tests.
+When the viewer leaves, the gate goes from `Watched` to `Away`, which has no place for an allowed call. Coming back makes a new `Watched`, and gives each waiting call a new number to answer with. See [Holding what waits](#holding-what-waits).
+
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 38 ways, one at a time, and the test notices each one. It does the same with 21 ways to break the checks on who may act and see, for the unit tests.
 
 ## Why a PreToolUse command hook
 
@@ -100,7 +102,17 @@ The Mac prints a link only when the seat is free. After Ctrl-\ that is once the 
 
 Ctrl-\ is the signal for taking back all devices because it needs no reading from the terminal, which would suspend a host in the background, and no command on the agent's socket.
 
-The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up, so a short lock does not cost you the waiting request. The host gives up after 10 seconds.
+The page notices a dead connection when nothing arrives for 4 seconds and tries again every second. If its own timers stood still, the phone was asleep. It then listens again before giving up. The host gives up after 10 seconds.
+
+## Holding what waits
+
+A phone locks after half a minute, and the host used to deny everything 10 seconds later. Now what waits is held for the device that left. The [threat model](THREAT_MODEL.md#while-the-viewer-is-away) has the rules. These are the choices.
+
+- **One number, and no clock is ever extended.** A request has two minutes from when it was asked, there or not, so the time on the card stays true. One that is on hold gets its two minutes when you first leave, and more only if you press a button. The absence has two minutes as well. The later a request comes in an absence, the less time it has. The alternative, two minutes for each request however long the phone has been away, would make an agent that nobody watches wait two minutes for each no.
+- **What arrives meanwhile waits too.** To hold only what was there before would miss the usual case: the phone locks first, and then the agent asks.
+- **A new number for each return**, instead of a rule that the page must not repeat an answer. The host does not have to trust the page's memory. The page also forgets the first tap on Allow.
+- **A device that comes back does not get the mouse back.** You may unlock the phone by picking it up. The agent stays paused, and **Take control** is next to **Hand back**.
+- **A message our page would never send ends the hold.** That is not a lost network.
 
 ## The QR code
 

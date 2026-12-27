@@ -70,14 +70,22 @@ async fn nobody_watching_blocks() {
     assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
 }
 
+/// The device may come back, but not for longer than an answer may take.
 #[tokio::test]
 async fn viewer_disconnect_blocks() {
-    let mut host = TestHost::start(PATIENT, None).await;
+    let mut host = TestHost::start(Duration::from_secs(2), None).await;
     let mut viewer = host.pair().await;
-    let hook = hook(&host.socket, "Bash").await;
+    let mut before = hook(&host.socket, "Bash").await;
     viewer.waiting_ask().await;
     drop(viewer);
-    assert_blocked(hook, "viewer disconnected").await;
+    host.link().await;
+    assert_waits(&mut before).await;
+    let meanwhile = hook(&host.socket, "Bash").await;
+    let routine = hook(&host.socket, "Read").await;
+    for hook in [before, meanwhile, routine] {
+        assert_blocked(hook, "Nobody answered in time").await;
+    }
+    assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
 }
 
 /// A phone that lost its network does not close the connection. It just goes quiet.
@@ -85,9 +93,18 @@ async fn viewer_disconnect_blocks() {
 async fn silent_viewer_counts_as_disconnected() {
     let mut host = TestHost::start(PATIENT, None).await;
     let mut viewer = host.pair().await;
-    let hook = hook(&host.socket, "Bash").await;
-    viewer.waiting_ask().await;
-    assert_blocked(hook, "viewer disconnected").await;
+    let mut waiting = hook(&host.socket, "Bash").await;
+    let id = viewer.waiting_ask().await;
+    let link = host.link_after_silence().await;
+    assert_waits(&mut waiting).await;
+    let _ = viewer.try_send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    assert_waits(&mut waiting).await;
+
+    // Another device is not the one that was asked.
+    let mut other = link.connect_properly().await;
+    other.send(json!({ "type": "pair", "token": link.token })).await;
+    assert_eq!(other.status(|_| true).await["asks"], json!([]));
+    assert_blocked(waiting, "viewer disconnected").await;
 }
 
 #[tokio::test]
@@ -98,8 +115,26 @@ async fn host_crash_blocks() {
     let waiting = hook(&socket, "Bash").await;
     viewer.waiting_ask().await;
 
+    // Nor does it matter whether the viewer is there or away.
+    drop(viewer);
+    next_link(&mut lines).await;
+    let meanwhile = hook(&socket, "Bash").await;
+    let mut terminal = BufReader::new(host.stderr.take().unwrap()).lines();
+    for expected in ["1 request is held until ", "2 requests are held until "] {
+        let line = loop {
+            let line = timeout(Duration::from_secs(5), terminal.next_line()).await.expect("a line");
+            let line = line.unwrap().unwrap();
+            if line.contains("held") {
+                break line;
+            }
+        };
+        let time = line.strip_prefix(expected).unwrap_or_else(|| panic!("{line}")).split(',').next().unwrap();
+        assert_eq!(time.split(':').filter(|part| part.len() == 2).count(), 3, "{line}");
+    }
+
     host.kill().await.unwrap(); // SIGKILL
     assert_blocked(waiting, "went away without answering").await;
+    assert_blocked(meanwhile, "went away without answering").await;
     assert!(socket.exists(), "a crash leaves the socket file behind");
     assert_blocked(hook(&socket, "Bash").await, "host is not running").await;
 }
@@ -113,7 +148,6 @@ async fn malformed_viewer_messages_end_the_viewer_and_block() {
         Message::text(r#"{"type":"decide","id":1,"allow":"yes"}"#),
         Message::text(r#"{"type":"decide","id":1,"allow":true,"extra":1}"#),
         Message::binary(vec![0u8; 8]),
-        Message::text("x".repeat(65 * 1024)),
     ];
     for message in not_messages {
         let mut host = TestHost::start(PATIENT, None).await;
@@ -123,6 +157,20 @@ async fn malformed_viewer_messages_end_the_viewer_and_block() {
         viewer.send_raw(message).await;
         assert_blocked(hook, "viewer disconnected").await;
     }
+}
+
+/// The host does not read it, so to the host the connection just broke.
+#[tokio::test]
+async fn a_message_that_is_too_large_allows_nothing() {
+    let mut host = TestHost::start(PATIENT, None).await;
+    let mut viewer = host.pair().await;
+    let mut waiting = hook(&host.socket, "Bash").await;
+    let allow = json!({ "type": "decide", "id": viewer.waiting_ask().await, "allow": true }).to_string();
+    viewer.send_raw(Message::text(allow + &" ".repeat(65 * 1024))).await;
+    let link = host.link().await;
+    assert_waits(&mut waiting).await;
+    Viewer::pair(&link).await;
+    assert_blocked(waiting, "viewer disconnected").await;
 }
 
 #[tokio::test]
@@ -176,26 +224,29 @@ async fn a_failed_picture_is_reported_and_approvals_go_on() {
 }
 
 #[tokio::test]
-async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
+async fn a_known_device_comes_back_to_what_waits_and_only_a_new_allow_counts() {
     let mut host = TestHost::start(PATIENT, None).await;
     let link = host.link().await;
     let mut viewer = link.connect_properly().await;
     let welcome = viewer.hello(json!({ "type": "pair", "token": link.token })).await.unwrap();
     assert_eq!(welcome["type"], "welcome");
     let back = json!({ "type": "return", "secret": welcome["secret"] });
-    viewer.send(json!({ "type": "take_over" })).await;
-    let waiting = hook(&host.socket, "Bash").await;
+    let mut waiting = hook(&host.socket, "Bash").await;
     let id = viewer.waiting_ask().await;
+    let old_allow = json!({ "type": "decide", "id": id, "allow": true });
 
     // The phone lost its network. Its old connection still looks alive to the host.
     let mut again = link.connect_properly().await;
     assert_eq!(again.hello(back.clone()).await.unwrap()["device"], welcome["device"]);
-    assert_blocked(waiting, "viewer disconnected").await;
+    let _ = viewer.try_send(old_allow.clone()).await;
     let status = again.status(|_| true).await;
-    assert_eq!((&status["turn"], &status["asks"]), (&json!("human"), &json!([])), "a pause outlives the gap");
-    again.send(json!({ "type": "hand_back" })).await;
-    let next = hook(&host.socket, "Bash").await;
-    let next_id = again.waiting_ask().await;
+    let ask = &status["asks"][0];
+    assert_eq!((&status["turn"], &ask["was_held"]), (&json!("agent"), &json!(true)));
+    assert!(ask["expires_in_ms"].as_u64().unwrap() < PATIENT.as_millis() as u64, "its clock went on");
+    again.send(old_allow.clone()).await;
+    again.settle().await;
+    assert_waits(&mut waiting).await;
+    let next_id = ask["id"].as_u64().unwrap();
     assert_ne!(next_id, id);
 
     // A wrong secret is good for nothing, and the viewer who is here does not notice.
@@ -206,13 +257,21 @@ async fn a_known_device_comes_back_but_what_was_waiting_stays_denied() {
         assert_eq!(intruder.next().await, None);
     }
     again.send(json!({ "type": "decide", "id": next_id, "allow": true })).await;
-    assert_allowed(next).await;
+    assert_allowed(waiting).await;
+    let mut next = hook(&host.socket, "Bash").await;
+    again.waiting_ask().await;
+    for id in [id, next_id] {
+        again.send(json!({ "type": "decide", "id": id, "allow": true })).await;
+    }
+    again.settle().await;
+    assert_waits(&mut next).await;
 
     // Forgetting this very device ends the connection and the way back.
     again.send(json!({ "type": "forget", "device": welcome["device"] })).await;
     while let Some(message) = again.next().await {
         assert_ne!(message["type"], "session");
     }
+    assert_blocked(next, "viewer disconnected").await;
     let mut refused = link.connect_properly().await;
     assert_eq!(refused.hello(back).await.unwrap()["type"], "refused");
     assert_blocked(hook(&host.socket, "Bash").await, "No one is watching").await;
@@ -325,22 +384,20 @@ async fn a_replacement_that_dies_does_not_lock_the_device_out() {
     let mut first = link.connect_properly().await;
     let secret = first.hello(json!({ "type": "pair", "token": link.token })).await.unwrap()["secret"].clone();
     first.settle().await;
-    let waiting = hook(&host.socket, "Bash").await;
+    let mut waiting = hook(&host.socket, "Bash").await;
     first.waiting_ask().await;
 
     let mut copy = link.connect_properly().await;
     copy.send(json!({ "type": "return", "secret": secret })).await;
     drop(copy);
     first.until("replaced").await;
-    assert_blocked(waiting, "viewer disconnected").await;
+    assert_waits(&mut waiting).await;
 
     let (mut first, welcome) = Viewer::back(&link, &secret).await;
     assert_eq!(welcome["type"], "welcome");
-    first.settle().await;
-    let next = hook(&host.socket, "Bash").await;
     let id = first.waiting_ask().await;
     first.send(json!({ "type": "decide", "id": id, "allow": true })).await;
-    assert_allowed(next).await;
+    assert_allowed(waiting).await;
 }
 
 #[tokio::test]
@@ -574,9 +631,9 @@ async fn only_pings_keep_a_viewer() {
     viewer.waiting_ask().await;
     tokio::time::sleep(Duration::from_secs(6)).await;
     viewer.send(json!({ "type": "hand_back" })).await;
-    tokio::time::timeout(Duration::from_secs(6), assert_blocked(waiting, "viewer disconnected"))
-        .await
-        .expect("ten seconds count from the last ping");
+    let link = host.link().await; // Within 5 more seconds, because ten count from the last ping.
+    Viewer::pair(&link).await;
+    assert_blocked(waiting, "viewer disconnected").await;
 }
 
 /// The host is stuck writing to a viewer that stopped reading. Its asks must still be denied.
@@ -595,6 +652,7 @@ async fn a_viewer_that_stops_reading_is_lost_too() {
     for turn in ["take_over", "hand_back"].repeat(20) {
         viewer.send(json!({ "type": turn })).await;
     }
+    Viewer::pair(&host.link_after_silence().await).await;
     assert_blocked(large, "viewer disconnected").await;
 }
 

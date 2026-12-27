@@ -63,7 +63,7 @@ try {
     const { parse } = JSON;
     JSON.parse = (...input) => {
       const value = parse(...input);
-      return value?.type === "status" ? { ...value, can_control: true } : value;
+      return value?.type === "status" ? { ...value, can_control: true, has_control: value.turn === "human" } : value;
     };
   });
   await page.goto(line.slice(line.indexOf("http://")));
@@ -209,10 +209,11 @@ try {
   assert.equal(await page.$("article"), null);
   await shot(page, "reconnecting");
   host.kill("SIGCONT");
-  await says("Watching");
+  await says("1 request waited while you were away.");
+  await page.tap(".deny");
   assert.equal(await reply, "deny");
   await page.waitForFunction(() => /^\d+ ms$/.test(document.getElementById("latency").textContent), { timeout: 15_000 });
-  console.log("ok  the page comes back by itself, and what was waiting is denied");
+  console.log("ok  the page comes back by itself, and so does what was waiting");
 
   // Taking control while something waits: it is on hold and out of the way. Nothing can be allowed.
   reply = ask("rm d");

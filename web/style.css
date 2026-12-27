@@ -147,7 +147,7 @@ button.danger { border-color: var(--danger); color: #ff9a96; }
   #state { min-width: 0; font-size: 14px; }
   #bar { gap: 4px; padding: 4px 6px; border-top: 1px solid var(--line); }
   #bar button { padding: 0 8px; }
-  #bar :is(#stop, #turn) { flex: none; }
+  #bar :is(#stop, #turn, #again) { flex: none; }
   #keyboard { margin-left: auto; }
   /* The question matters more than the picture. */
   #asks { width: 100%; max-height: 72%; border-left: 0; border-top: 1px solid var(--line); }
