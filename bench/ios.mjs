@@ -583,7 +583,7 @@ scenario("Stop works over the open Session", async () => {
 
 /** Stops the page's process, as iOS does with a page nobody sees. The simulator lets it run on. */
 function freeze(isFrozen) {
-  const rows = [...execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8" }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)];
+  const rows = [...execFileSync("ps", ["-axo", "pid=,ppid=,command="], { encoding: "utf8", maxBuffer: 2 ** 26 }).matchAll(/^ *(\d+) +(\d+) (.*)$/gm)];
   const [, simulator] = rows.find(([, , , command]) => command.startsWith("launchd_sim") && command.includes(device));
   const pages = rows.filter(([, , parent, command]) => parent === simulator && command.includes("/com.apple.WebKit.WebContent"));
   assert.ok(pages.length, "Safari has a page process");
