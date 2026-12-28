@@ -34,7 +34,7 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 - Time from the browser's expected display time to light leaving the panel.
 - Input latency, from a click in the browser to its effect on the Mac. See [A slow link](#a-slow-link).
 
-The numbers above are from before the bitrate followed the network, and have not been taken again. In headless Chrome on the same Mac, with the real screen and two runs of 15 s each, the median went from 23 and 24 ms to 8 ms, and the p95 from 37 and 39 ms to 15 ms.
+The numbers above are from before the bitrate followed the network, and have not been taken again.
 
 ## A slow link
 
@@ -45,40 +45,77 @@ The picture is the test pattern with 1280x720 of grainy video in it, which takes
 | | Before | Now |
 |---|---|---|
 | **3 Mbit/s, 80 ms** | | |
-| Picture | none within 20 s | 48 to 52 fps, 2.3 Mbit/s |
-| Longest time between two pictures | | **133 to 200 ms** |
-| Age of the picture, p50 / p95 | | 107 to 109 / 130 to 166 ms |
-| Tap acted on, p95 | | **96 to 115 ms** |
-| Tap seen, p50 / p95 | | 202 to 219 / 233 to 300 ms |
+| Picture | none within 20 s | 48 to 54 fps, 2.3 to 2.4 Mbit/s |
+| Longest time between two pictures | | **50 to 67 ms** |
+| Age of the picture, p50 / p95 | | 119 to 125 / 138 to 216 ms |
+| Tap acted on, p95 | | **92 to 93 ms** |
+| Tap seen, p50 / p95 | | 215 to 220 / 243 to 306 ms |
 | **No limit, no delay** | | |
-| Picture | 46 to 53 fps, 12 Mbit/s | 58 to 59 fps, 12 Mbit/s |
-| Age of the picture, p50 / p95 | 27 to 29 / 38 to 42 ms | **11 to 12 / 19 to 21 ms** |
-| Tap acted on, p95 | 11 to 39 ms | 13 to 24 ms |
-| Tap seen, p50 / p95 | 42 to 48 / 60 to 88 ms | 25 to 29 / 41 to 52 ms |
-| Host CPU, of one core | 15 to 18 % | 15 % |
+| Picture | 47 to 58 fps, 12 Mbit/s | 56 fps, 12 Mbit/s |
+| Age of the picture, p50 / p95 | 26 to 30 / 37 to 40 ms | 25 to 27 / 36 to 37 ms |
+| Tap acted on, p95 | 9 to 11 ms | 9 to 11 ms |
+| Tap seen, p50 / p95 | 41 to 43 / 55 to 71 ms | 36 to 40 / 51 to 58 ms |
+| Host CPU, of one core | 15 to 19 % | 15 to 20 % |
 
 **It was never the taps that suffered.** They go up, and the picture comes down. With a queue of 1000 ms, "before" got one picture through and then stood still, and still acted on taps within 108 ms, p95. The human tapped on a picture from long ago.
 
-Other links, one run each:
+Other links:
 
-| Link | Tap acted on, p95 | Between pictures, p95 / longest | Picture |
-|---|---|---|---|
-| 3 Mbit/s, queue of 1000 ms | 93 ms | 33 / 100 ms | 51 fps |
-| 3 Mbit/s, plain test pattern | 93 ms | 33 / 117 ms | 57 fps |
-| 10 Mbit/s, then suddenly 1.5 | 110 ms | 34 ms / **4.2 s** | 44 fps. "Before" had stopped by then |
-| 3 Mbit/s, 2 % of packets lost | 94 ms | 267 ms / **1.4 s** | 13 fps |
+| Link | Runs | Tap acted on, p95 | Between pictures, p95 / longest | Picture |
+|---|---|---|---|---|
+| 3 Mbit/s, queue of 1000 ms | 1 | 92 ms | 33 / 67 ms | 45 fps |
+| 3 Mbit/s, plain test pattern | 1 | 92 ms | 33 / 50 ms | 47 fps |
+| 10 Mbit/s, then suddenly 1.5 | 3 | 92 to 93 ms | 33 to 50 ms / **3.5 to 5.8 s** | 33 to 44 fps |
+| 3 Mbit/s, 2 % of packets lost | 2 | 92 ms | 183 to 200 ms / **0.7 to 1.2 s** | 18 to 19 fps |
 
 **A screen that stands still.** With `--slides`, the picture changes every 2 s and nothing comes in between. Detail is the mean difference between neighbouring pixels in the grain, just before the next change.
 
 | Link | Build | Shown after, p50 / longest | Detail |
 |---|---|---|---|
 | No limit | before | 560 / 1051 ms | 3.4 |
-| No limit | now | **137 / 213 ms** | **20.6** |
-| 3 Mbit/s, 80 ms | now | 323 / 969 ms, blurred at first | 17.3 |
+| No limit | now | **140 / 198 ms** | **20.6** |
+| 3 Mbit/s, 80 ms | now | 533 / 2539 ms, blurred at first | 16.9 |
 
 These times include up to 50 ms and more for reading the pixels. The host's CPU went from 0.2 to 1.6 % of a core.
 
-**What this does not show.** TCP bytes are never lost on this link, they only wait. The two directions do not take capacity from each other, as they do on Wi-Fi. Everything ran on one Mac, without a window. No mobile network, Wi-Fi, iPhone or Safari was measured with this build.
+**What this does not show.** TCP bytes are never lost on this link, they only wait. The two directions do not take capacity from each other, as they do on Wi-Fi. Everything in this section ran on one Mac, without a window. The real screen, a mobile network and a real iPhone were not measured with this build. Neither was a link below 1.5 Mbit/s.
+
+## Wi-Fi
+
+**This network is real.** The host ran on the Mac Studio and the page in headless Chrome on a MacBook Air on Wi-Fi, over Tailscale, with `bench/latency.mjs --headless --link`. 2026-12-28, eight pairs of runs of 10 s for each picture, the two builds in turn. A ping took 7 to 99 ms, 22 on average.
+
+| | Before | Now |
+|---|---|---|
+| **Grainy video** | | |
+| Frames that arrived and were decoded | 62 to 63 a second | 62 to 63 a second |
+| Frames shown | 24.8 to 25.3 fps | 22.5 to 26.3 fps |
+| Age of the picture, p50 | 55 to 75 ms | **36 to 51 ms** |
+| Age of the picture, p95 | 104 to 126 ms | 106 to 115 ms |
+| Bitrate | 12 Mbit/s | 12 Mbit/s, in one run 9.3 with a pause of 0.3 s |
+| **Plain test pattern** | | |
+| Frames that arrived and were decoded | 60 to 61 a second | 60 a second |
+| Frames shown | 22.7 to 25.1 fps | 22.5 to 26.0 fps |
+| Age of the picture, p50 | 29 to 48 ms | 27 to 50 ms |
+| Age of the picture, p95 | 74 to 99 ms | 91 to 100 ms |
+
+**The Air limits the frames shown, not the network.** Its headless Chrome drew even an empty page at only 10 to 26 Hz. The Studio's drew it at 60.
+
+An earlier state of this branch did worse than v0.2.0 on this network, for two reasons:
+
+- **Wi-Fi looked like a full network.** It delivers packets in bursts, and str0m's estimate fell to 0.3 Mbit/s and less. With grainy video sent to the Air and back (`bench/link.mjs --echo`), the page on the Studio got 22 to 42 fps at 0.3 to 3 Mbit/s, with pauses of up to 1.2 s. v0.2.0 got 51. Now a lower estimate needs [more evidence](DESIGN.md#media). In six pairs on that path, both builds received 62 to 63 frames a second, and showed 43 to 51 (before) and 46 to 48 (now).
+- **The browser was told to show each frame at once.** Where the page draws slowly, Chrome then showed fewer. On the Air with grainy video, three to seven runs each:
+
+| Shortest / longest wait | Shown | Age, p50 |
+|---|---|---|
+| v0.2.0, not told | 25 to 27 fps | 60 to 68 ms |
+| 0 / 0 ms | 15 to 22 fps | 19 to 23 ms |
+| 0 / 20 ms | 10 to 11 fps | 25 to 31 ms |
+| 10 / 10 ms | 23 to 24 fps | 23 to 31 ms |
+| **10 / 40 ms**, in use | 25 fps | 39 to 53 ms |
+
+On the Studio's page, which draws at 60 Hz, 0 / 0 did not cost any frames, and the picture was 11 to 14 ms old on a link without a limit. We chose the value that loses no frames on either.
+
+The six pairs and the table are from builds that differ from the final one only in these waits. Nobody looked at a visible window on the Air.
 
 ## Reload
 
@@ -156,7 +193,7 @@ More picture also means less of the Mac at a time: it now starts filled instead 
 
 ## The phone page in the iOS Simulator
 
-**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived.
+**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived. With the bitrate that [follows the network](#wi-fi), all 24 passed again on 2026-12-28.
 
 | What | Pointer | Touch |
 |---|---|---|

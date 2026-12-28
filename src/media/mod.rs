@@ -2,6 +2,7 @@
 
 mod capture;
 mod encoder;
+mod network;
 mod pattern;
 mod session;
 

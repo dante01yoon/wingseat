@@ -12,6 +12,7 @@ use str0m::format::Codec;
 use str0m::media::{Frequency, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
 use str0m::rtp::Extension;
+use str0m::stats::PeerStats;
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{self, Receiver};
@@ -19,6 +20,7 @@ use tokio::time::MissedTickBehavior;
 
 use super::capture::Capture;
 use super::encoder::Encoder;
+use super::network::{self, Network};
 use super::pattern::Pattern;
 use super::{EncodedFrame, HostTime, Source};
 
@@ -27,20 +29,15 @@ const H264_CONSTRAINED_BASELINE: u32 = 0x42e01f;
 /// Half a second. Older pictures are not worth sending.
 const MAX_WAITING_FRAMES: usize = 30;
 
-/// What the picture gets on a good network, in bits per second.
-const MAX_BITRATE: i64 = 12_000_000;
-/// Less would not make the picture follow any better, only harder to read.
-const MIN_BITRATE: i64 = 200_000;
 /// Before the first measurement. str0m probes for six times as much at once.
 const FIRST_ESTIMATE: Bitrate = Bitrate::mbps(3);
 /// More than the picture takes, so that a fast network is known to be fast and frames leave at once.
 const WANTED: Bitrate = Bitrate::mbps(50);
 
-/// The picture's bitrate on a network that carries `estimate`. The rest is for what the encoder
-/// overshoots, for repairs and for the WebSocket.
-fn bitrate_for(estimate: Bitrate) -> i64 {
-    (estimate.as_f64() * 0.8).clamp(MIN_BITRATE as f64, MAX_BITRATE as f64) as i64
-}
+/// How long the browser may keep a frame to even out the network. With 0 as the shortest, Chrome shows each
+/// frame at once, and fewer of them where the page draws slowly.
+const SHORTEST_WAIT: MediaTime = MediaTime::new(10, Frequency::MILLIS);
+const LONGEST_WAIT: MediaTime = MediaTime::new(40, Frequency::MILLIS);
 
 /// A picture that did not change for this long is sent again.
 const STILL: Duration = Duration::from_millis(33);
@@ -59,6 +56,7 @@ pub struct Session {
     address: SocketAddr,
     source: Source,
     encoder: Arc<Encoder>,
+    network: Network,
     frames: Receiver<EncodedFrame>,
     mid: Option<Mid>,
     /// Frames flow for as long as this is held.
@@ -87,7 +85,8 @@ impl Session {
             .set_extension(5, Extension::PlayoutDelay)
             .enable_bwe(Some(FIRST_ESTIMATE))
             // The mean of 3 s would be too late.
-            .set_bwe_smoothing(false);
+            .set_bwe_smoothing(false)
+            .set_stats_interval(Some(network::INTERVAL));
         config.codec_config().add_h264(108.into(), Some(109.into()), true, H264_CONSTRAINED_BASELINE);
         let mut rtc = config.build(Instant::now());
         rtc.bwe().set_bitrate(Bitrate::ZERO, WANTED);
@@ -95,8 +94,10 @@ impl Session {
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
 
         let (output, frames) = mpsc::channel(MAX_WAITING_FRAMES);
-        let encoder = Arc::new(Encoder::new(output, bitrate_for(FIRST_ESTIMATE)));
-        let session = Self { rtc, socket, address, source, encoder, frames, mid: None, _producer: None };
+        let network = Network::new(FIRST_ESTIMATE.as_f64());
+        let encoder = Arc::new(Encoder::new(output, network.bitrate()));
+        let session =
+            Self { rtc, socket, address, source, encoder, network, frames, mid: None, _producer: None };
         Ok((answer, session))
     }
 
@@ -163,7 +164,12 @@ impl Session {
                 if estimate != FIRST_ESTIMATE {
                     self.rtc.bwe().set_bitrate(Bitrate::ZERO, estimate.min(WANTED));
                 }
-                self.encoder.set_bitrate(bitrate_for(estimate))?;
+                self.network.estimated(estimate.as_f64());
+                self.follow_network()?;
+            }
+            Event::PeerStats(PeerStats { rtt: Some(trip), egress_loss_fraction, .. }) => {
+                self.network.measured(trip, egress_loss_fraction.unwrap_or(0.0));
+                self.follow_network()?;
             }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                 bail!("the video connection was lost")
@@ -171,6 +177,15 @@ impl Session {
             _ => {}
         }
         Ok(())
+    }
+
+    fn follow_network(&mut self) -> Result<()> {
+        if let Some(mid) = self.mid
+            && let Some(video) = self.rtc.direct_api().stream_tx_by_mid(mid, None)
+        {
+            video.set_unpaced(!self.network.is_estimate_believed());
+        }
+        self.encoder.set_bitrate(self.network.bitrate())
     }
 
     fn send(&mut self, frame: EncodedFrame) -> Result<()> {
@@ -181,8 +196,7 @@ impl Session {
         // The RTP timestamp is the capture time itself, so the browser can compute the latency of
         // any frame from `requestVideoFrameCallback` without a side channel.
         let rtp_time = MediaTime::new(frame.captured_at.0 * 9 / 100, Frequency::NINETY_KHZ);
-        let no_buffering = MediaTime::ZERO;
-        writer.playout_delay(no_buffering, no_buffering).write(pt, Instant::now(), rtp_time, frame.data)?;
+        writer.playout_delay(SHORTEST_WAIT, LONGEST_WAIT).write(pt, Instant::now(), rtp_time, frame.data)?;
         Ok(())
     }
 }
@@ -197,14 +211,6 @@ mod tests {
     use tokio::time::timeout;
 
     const HOME: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-
-    #[test]
-    fn the_picture_leaves_room_on_a_slow_network_and_is_never_more_than_a_fast_one_needs() {
-        assert_eq!(bitrate_for(Bitrate::mbps(3)), 2_400_000);
-        assert_eq!(bitrate_for(Bitrate::mbps(15)), 12_000_000);
-        assert_eq!(bitrate_for(Bitrate::mbps(100)), 12_000_000);
-        assert_eq!(bitrate_for(Bitrate::kbps(40)), 200_000);
-    }
 
     /// A browser, as far as the video is concerned.
     struct Browser {
