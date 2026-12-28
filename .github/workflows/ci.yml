@@ -25,7 +25,7 @@ jobs:
       - run: cargo test --locked
       - run: node --test web/*.test.js
       - run: cargo build --locked --release
-      - run: node --test scripts/install.test.mjs
+      - run: node --test scripts/install.test.mjs scripts/next-version.test.mjs
       - name: The options for the benches are not in a release
         run: |
           for option in --control-only --window-only; do

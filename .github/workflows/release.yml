@@ -1,8 +1,12 @@
 name: Release
-# A version tag makes a draft. A person reads it, tries the binary and publishes it.
-# Started by hand, it only builds and packs an unsigned archive to try: no tag, secrets or release.
+# Every push to main that changes the program is released, after the same tests as in CI.
+# scripts/next-version.sh decides. To pick the version yourself, change it in Cargo.toml.
+# To be asked first, add a required reviewer to the "release" environment in the settings.
+# Started by hand, it only builds and packs an unsigned archive to try: no commit, secrets or release.
 on:
-  push: { tags: ["v*"] }
+  push: { branches: [main] }
+  # Tries again what failed, often because GitHub had no free Mac. Without a change it does nothing.
+  schedule: [{ cron: "43 */3 * * *" }]
   workflow_dispatch:
 permissions: {}
 concurrency:
@@ -11,23 +15,68 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 jobs:
+  # May write to main, so it runs nothing but our own script.
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # the commit with the new version
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      commit: ${{ steps.version.outputs.commit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The newest commit, not the one that was pushed: a second push may have come since.
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          commit=$(git rev-parse HEAD)
+          version=$(./scripts/next-version.sh)
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            # The build takes the commit as it is, so it has the version that is in there.
+            git checkout --quiet -- Cargo.toml Cargo.lock
+            echo "On main this would be released as: ${version:-nothing}" >> "$GITHUB_STEP_SUMMARY"
+            version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          elif ! git diff --quiet; then
+            # Through the API, so that GitHub signs it. It fails if main has moved on: that push has its own run.
+            jq -n --arg repo "$GITHUB_REPOSITORY" --arg branch "$GITHUB_REF_NAME" --arg head "$commit" \
+              --arg headline "Release $version" \
+              --rawfile toml Cargo.toml --rawfile lock Cargo.lock '{
+                query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }",
+                variables: { input: {
+                  branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                  expectedHeadOid: $head,
+                  message: { headline: $headline },
+                  fileChanges: { additions: [
+                    { path: "Cargo.toml", contents: ($toml | @base64) },
+                    { path: "Cargo.lock", contents: ($lock | @base64) }
+                  ] }
+                } }
+              }' > commit.json
+            commit=$(gh api graphql --input commit.json --jq .data.createCommitOnBranch.commit.oid)
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
   # Runs the build scripts of every dependency, so it gets no secrets and may only read.
   build:
+    needs: version
+    if: needs.version.outputs.version != ''
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
       # No cache: another workflow run could have put something into it.
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - name: The tag must match Cargo.toml
-        id: version
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -er '.packages[0].version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          [ "$GITHUB_EVENT_NAME" != push ] || [ "v$version" = "$GITHUB_REF_NAME" ]
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -36,7 +85,7 @@ jobs:
       - name: Pack it, for a dry run
         if: github.event_name == 'workflow_dispatch'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           mkdir dist
           cp target/aarch64-apple-darwin/release/wingseat dist/
@@ -50,25 +99,44 @@ jobs:
           if-no-files-found: error
           retention-days: 3
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        if: github.event_name != 'workflow_dispatch'
         with:
           name: binary
           path: target/aarch64-apple-darwin/release/wingseat
           if-no-files-found: error
           retention-days: 1
+  dependencies:
+    needs: version
+    if: needs.version.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
   release:
-    if: github.event_name == 'push'
-    needs: build
+    if: github.event_name != 'workflow_dispatch'
+    needs: [version, build, dependencies]
     runs-on: macos-26
     timeout-minutes: 45
     environment: release
     permissions:
-      contents: write # the draft release
+      contents: write # the release and its tag
       id-token: write # the identity in the attestation
       attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      COMMIT: ${{ needs.version.outputs.commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: { persist-credentials: false }
+        with:
+          ref: ${{ needs.version.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { name: binary, path: dist }
       - name: Sign and notarize, or say that it is unsigned
@@ -78,18 +146,39 @@ jobs:
           NOTARY_KEY: ${{ secrets.NOTARY_KEY_P8_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
           NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER_ID }}
-        run: ./scripts/package.sh dist/wingseat "${GITHUB_REF_NAME#v}"
+        run: ./scripts/package.sh dist/wingseat "$VERSION"
+      - name: What is in the archive runs
+        run: |
+          mkdir try
+          tar -xzf dist/*.tar.gz -C try --strip-components 1
+          try/wingseat --help
       # GitHub offers this for public repositories, and for private ones only on an enterprise plan.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: dist/*.tar.gz
-      - name: Draft the release
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           IS_PRIVATE: ${{ github.event.repository.private }}
         run: |
+          previous=$(git describe --tags --abbrev=0 --match 'v*')
           {
+            git log --no-merges --reverse --format='- %s (%an)' "$previous..$COMMIT" -- src web Cargo.toml Cargo.lock |
+              grep -v '^- Release [0-9]' || true
+            echo
+            echo "[Every change since $previous](https://github.com/$GITHUB_REPOSITORY/compare/$previous...v$VERSION)"
+            echo
+            echo "Install or update, then restart a host that is still running:"
+            echo
+            echo '```sh'
+            echo "curl -fsSL https://raw.githubusercontent.com/$GITHUB_REPOSITORY/main/scripts/install.sh | sh"
+            echo '```'
+            echo
+            echo "Read [what it does not protect against](https://github.com/$GITHUB_REPOSITORY/blob/v$VERSION/README.md#safety) before you rely on it."
+            echo
+            echo "## Download"
+            echo
             echo "For Macs with Apple silicon, macOS 14 or later. Check the download:"
             echo
             echo '```sh'
@@ -105,5 +194,5 @@ jobs:
               echo "**There is no build provenance attestation**, because the repository is private."
             fi
           } > notes.md
-          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.sha256 \
-            --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+          gh release create "v$VERSION" dist/*.tar.gz dist/*.sha256 \
+            --target "$COMMIT" --title "v$VERSION" --notes-file notes.md

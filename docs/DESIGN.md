@@ -167,7 +167,9 @@ Allow takes two taps rather than a long press. That works with a keyboard and a 
 
 ## Release
 
-Releases are built for Apple silicon only, because we have no Intel Mac to test on. The job that runs other people's build scripts has no secrets and no write access. A second job signs, attests and drafts. Without the signing secrets the file name says `unsigned`.
+Releases are built for Apple silicon only, because we have no Intel Mac to test on. The job that runs other people's build scripts has no secrets and no write access. A second job signs, attests and publishes. Without the signing secrets the file name says `unsigned`.
+
+A push to `main` that changes the program (`src/`, `web/` or the dependencies) is released by itself. `scripts/next-version.sh` raises the last number, and a bot commits that to `main`, so pull before you push again. For a larger step, change the version in `Cargo.toml` in the same push. Documents and tests make no release. A release that failed is tried again every three hours. The notes are the subjects of the commits, so write those for the people who use Wingseat.
 
 `scripts/install.sh` runs the downloaded program once before it installs it, so one that macOS refuses never replaces one that works. It asks `sysctl` for Apple silicon, because `uname -m` says `x86_64` in a terminal under Rosetta. The checksum comes from the same place as the archive. It finds a broken download, not a forged one.
 
