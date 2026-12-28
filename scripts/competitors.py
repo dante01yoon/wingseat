@@ -22,6 +22,8 @@ REPOS = [
     "lymvista/DeskDive",
     "Aglit-AI/aglit",
     "goat-si/goat",
+    "honestTai/hsocial",
+    "toolsmith-dev/helix",
 ]
 TOPICS = re.compile(
     r"\b(remote|phone|mobile|ios|android|browser|webrtc|approv\w*|confirm\w*|"

@@ -2,6 +2,38 @@
 
 Newest first. Facts from public pages, with the day we read them. We ran none of these apps, so "not found" means not found in what we read.
 
+## 2026-12-28
+
+**A third project offers the live desktop, approvals and takeover from a phone, and it needs no account. Claude Code's own Remote Control can notify the phone when a permission prompt waits. We cannot.**
+
+| | hsocial | Helix |
+|---|---|---|
+| Source | [README](https://github.com/honestTai/hsocial), [agents](https://github.com/honestTai/hsocial/blob/main/docs/en/harnesses.md) | [README](https://github.com/toolsmith-dev/helix) |
+| Age and size | Created 2026-12-23, 10 stars | Created 2026-12-12, 6 stars |
+| Live screen and takeover | The real desktop of a Mac or Windows PC, from an iPhone (TestFlight beta) | A virtual display on a Linux host, from a browser or phone. View-only until **Take Control** |
+| Agents | Claude Code, Codex and others | Claude Code, Codex and others |
+| Account and network | No account. LAN, Tailscale, a self-hosted relay, or since 0.7.8 its own free relay | Self-hosted, paired by QR code |
+| Who asks? | Its workbench handles requests an agent forwards. "An external CLI can run tools under its own local policies" | Approve once, per session, per project or globally |
+| No answer | Not found | Not found |
+| Licence | AGPL-3.0. Never read its code | MIT |
+
+Official apps:
+
+- Claude: [Remote Control](https://code.claude.com/docs/en/remote-control#mobile-push-notifications) can push to the phone for permission prompts and questions, once you turn that on. A forwarded permission prompt stays open until it is answered. We did not record this on 2026-12-23, so we do not know if it is new. Still no live screen or takeover found. The [changelog](https://code.claude.com/docs/en/changelog) for 2.1.354 to 2.1.358 has only fixes on these topics.
+- ChatGPT: [Codex on mobile](https://learn.chatgpt.com/docs/mobile) approves and denies as before. No live screen or takeover found.
+
+Changes in what we follow:
+
+- GOAT 2 released [0.1.0](https://github.com/goat-si/goat2-releases/releases/tag/goat2-v0.1.0) on 2026-12-27. A new thread [still starts with full access](https://github.com/goat-si/goat/blob/14b7f8f9d9a65fa39e5b91981edc62a15ea6fdd1/crates/goat2-host-core/src/core/commands/create.rs#L345-L350).
+- TailRemote [2.5.0 and 2.5.1](https://github.com/LewisOrton/tailremote/releases): HDR, native apps, better Korean input. Nothing about agents found.
+- DeskDive [0.5.0 to 0.5.2](https://github.com/lymvista/DeskDive/releases): starts Claude Code, Codex and others itself. Its confirmation still needs a click on that PC.
+- freefall [0.3.2](https://github.com/walidboulanouar/freefall/releases/tag/v0.3.2): "A confirmation was missing on some actions and is now fixed." Opensky 0.9.13 to 0.9.19: fixes.
+- [GlidePilot](https://github.com/AdilTajdar4/glidepilot) (MIT, 0 stars, created 2026-12-25): its own agent, with the desktop, approvals and Stop on a phone. No answer is a refusal. Not for Claude Code or Codex.
+- [claude-code-desktop-remote](https://github.com/Woo0ood/claude-code-desktop-remote) (MIT, 5 stars): Claude Code approvals and push notifications in a browser, without a screen.
+- Stars since 2026-12-23: TailRemote 15,363 to 19,154, freefall 41,835 to 45,971, Opensky 7,905 to 9,369, DeskDive 5,912 to 6,808, RustDesk 137,274 to 138,109, QuickDesk 679 to 688, GOAT 223 to 225, Aglit 10 to 11.
+
+**What it means.** "No account" is no longer a difference: hsocial and Helix say the same. What we still found nowhere else is the whole of this: the question is on from the start, sits on the agent's own hook, only a paired viewer can say yes, and tests show that everything else is a no. Our largest gap is reaching the person. We have run none of these apps.
+
 ## 2026-12-24: remote desktops
 
 | | Read | Notes |
