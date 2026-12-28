@@ -29,7 +29,7 @@ use tokio::time::timeout;
 
 use crate::auth::{Arrival, DeviceId, DeviceStatus, WayBack};
 use crate::gate::{Question, Status};
-use crate::host::{Host, ViewerId, Viewing};
+use crate::host::{Hands, Host, ViewerId, Viewing};
 use crate::input::InputEvent;
 use crate::log::Entry;
 use crate::media::{HostTime, Session};
@@ -108,8 +108,8 @@ enum ToViewer {
         status: Status,
         /// The Mac grants control.
         can_control: bool,
-        /// This connection has it now.
-        has_control: bool,
+        #[serde(flatten)]
+        hands: Hands,
     },
     Answer {
         sdp: String,
@@ -424,9 +424,9 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                 }
             }
             _ = changes.changed() => {
-                if let Some((status, has_control)) = host.status(viewer) {
+                if let Some((status, hands)) = host.status(viewer) {
                     let can_control = host.can_control;
-                    send(socket, &ToViewer::Status { status, can_control, has_control }).await?;
+                    send(socket, &ToViewer::Status { status, can_control, hands }).await?;
                 }
             }
             Some(ended) = video.join_next() => {

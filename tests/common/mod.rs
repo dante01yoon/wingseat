@@ -52,6 +52,15 @@ pub struct TestHost {
 
 impl TestHost {
     pub async fn start(patience: Duration, control: Option<Recorder>) -> Self {
+        Self::start_on(patience, control, None).await
+    }
+
+    /// On a Mac that somebody may use, as this number says.
+    pub async fn start_on(
+        patience: Duration,
+        control: Option<Recorder>,
+        local_uses: Option<fn() -> u32>,
+    ) -> Self {
         let socket = fresh_socket();
         let (tx, links) = mpsc::unbounded_channel();
         let config = Config {
@@ -60,6 +69,7 @@ impl TestHost {
             patience,
             source: Source::TestPattern,
             control: control.map(|recorder| Box::new(recorder) as Box<dyn InputSink>),
+            local_uses,
         };
         let task = tokio::spawn(Host::run(config, move |link| drop(tx.send(link.to_owned()))));
         Self { socket, task, links }

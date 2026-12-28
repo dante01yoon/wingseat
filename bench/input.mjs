@@ -1,6 +1,6 @@
 // Real mouse, scroll and keyboard events, from the page to a window this script opens.
 //
-//   cargo build --release && npm --prefix bench install && node bench/input.mjs
+//   cargo build --release && npm --prefix bench install && node bench/input.mjs [--pause-on-local-input]
 //
 // Moves the real cursor for about two seconds. Refuses to run unless the Mac has been idle for a
 // minute, and sends a click or key only after its own window has shown it is the one that gets it.
@@ -25,9 +25,15 @@ if (idleSeconds < IDLE_SECONDS) {
 
 const socket = join(tmpdir(), `wingseat-input-${process.pid}`, "agent.sock");
 const binary = decodeURI(new URL("../target/release/wingseat", import.meta.url).pathname);
-const options = ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern", "--control"];
+const options = ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern", "--control", ...process.argv.slice(2)];
 const host = spawn(binary, options, { stdio: ["ignore", "pipe", "inherit"] });
 const [line] = await once(createInterface({ input: host.stdout }), "line");
+
+/** The events that macOS counts as the hardware's, if ours must not be among them. */
+const counted = () =>
+  process.argv.includes("--pause-on-local-input") &&
+  Number(execFileSync("osascript", ["-l", "JavaScript", "-e", `ObjC.import("CoreGraphics");
+    [1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 22, 25, 26, 27].reduce((sum, kind) => sum + $.CGEventSourceCounterForEventType(1, kind), 0)`], { encoding: "utf8" }));
 
 const target = await puppeteer.launch({
   executablePath: CHROME, headless: false, defaultViewport: null,
@@ -57,6 +63,7 @@ try {
   await page.click("#turn");
   await page.waitForSelector("body.driving");
 
+  const before = counted();
   // From a point on the Mac's screen to where the viewer shows it, letterboxing included.
   const { width, height } = await window.evaluate(() => ({ width: screen.width, height: screen.height }));
   const box = await page.$eval("#screen", (v) => v.getBoundingClientRect().toJSON());
@@ -93,6 +100,7 @@ try {
   await page.focus("#typing");
   await (await page.createCDPSession()).send("Input.insertText", { text: "안녕 👋" });
   await window.waitForFunction(() => document.querySelector("textarea").value.includes("안녕 👋"), { timeout: 2000 });
+  assert.equal(counted(), before, "our own input is not counted, unless someone just used this Mac");
   console.log(JSON.stringify({ display: `${width}x${height}`, cursorErrorPoints: Number(error.toFixed(2)), deltaY }));
 } finally {
   await Promise.all([target.close(), viewer.close()]);

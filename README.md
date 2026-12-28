@@ -104,6 +104,7 @@ The first request is on your phone.
 |---|---|
 | `wingseat host` | Shows the screen, on this Mac only |
 | `wingseat host --control` | Also lets the viewer use the mouse and keyboard |
+| `wingseat host --pause-on-local-input` | Also pauses the agent when someone uses the Mac's own mouse or keyboard, until you hand back on the phone. Not useful if you work on that Mac meanwhile |
 | `wingseat host --listen IP:PORT` | Lets another device on your LAN or tailnet connect |
 | `wingseat claude …` | Claude Code behind the gate. Arguments go to it |
 | `wingseat codex …` | Codex behind the gate. [Only some arguments](docs/DESIGN.md#codex-the-same-hook-fewer-guarantees) are passed on; `resume` and `--cd` are not |
@@ -283,11 +284,12 @@ node bench/away.mjs              # a phone that loses its connection while a req
 node bench/reload.mjs            # what a reload does; --view on another device
 node bench/mutants.mjs           # breaks the gate and the viewer checks in 59 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
+node bench/local.mjs             # how fast someone at the Mac pauses the agent, only when the Mac has been idle; --by-hand while you use it
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
 ```
 
-No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
+No test needs a permission except `latency.mjs --screen`, `input.mjs`, `local.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
 
 </details>
 

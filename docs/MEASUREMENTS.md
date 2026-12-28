@@ -58,6 +58,16 @@ Every number is a round trip on a single clock, so it is an upper bound:
 
 Neither covers a mobile network or a real phone. The time the agent itself takes to start its hook is not included.
 
+## Someone at the Mac
+
+Release build with `--pause-on-local-input`, on the Mac that runs the agent. The page ran in headless Chrome on the same Mac. One run each.
+
+**Wingseat's own input.** In 100 rounds the page took control, moved the pointer, pressed and released Shift, scrolled, and handed back at once. None of them paused the agent. A build that posts its input where the hardware's comes in, as Wingseat does without the option, paused it in all 100, so the bench would have noticed.
+
+**Posted events.** Another process posted 60 mouse events where the hardware's come in. From the event to the page knowing that the agent is held: p50 9 ms, p95 20 ms, slowest 22 ms. Reproduce both with `bench/local.mjs` on a Mac that nobody uses.
+
+**Real use.** `bench/local.mjs --by-hand` posts nothing and reads only how many events macOS has counted. Somebody was working at the Mac at the time. After each rest of 0.3 s or more, we took the time from the next event to the page knowing that the agent is held. All 14 times paused the agent: p50 6 ms, p95 and slowest 16 ms. The bench itself looks for the event about every 2 ms, 13 ms at worst, so the true times can be longer by that much. We did not see which kind of event came first, or from which device.
+
 ## Real input
 
 `bench/input.mjs` drives the page and watches a window of its own on the Mac's 1920x1080 display. In the one run so far, the cursor landed 1.4 points from its target. A double click, a drag, a scroll, a letter, a shifted digit, and "안녕 👋" sent as on-screen keyboard text all arrived. We did not try other keyboard layouts or a Korean input method.

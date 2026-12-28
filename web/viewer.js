@@ -105,7 +105,7 @@ function render(next) {
   document.body.classList.toggle("human", isHuman);
   showDriving();
   state.textContent = isHuman
-    ? isDriving() ? "You have control, agent paused." : "The agent is paused."
+    ? isDriving() ? "You have control, agent paused." : status.is_local ? "Someone used the Mac, agent paused." : "The agent is paused."
     : status.asks.length ? heldNote(status.asks) ?? "The agent is waiting for you." : "Watching. The agent may act.";
   const waiting = isHuman && status.asks.length ? ` (${status.asks.length} waiting)` : "";
   turn.textContent = isHuman ? `Hand back${waiting}` : status.can_control ? "Take control" : "Pause agent";

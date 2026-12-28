@@ -316,11 +316,18 @@ impl Gate {
 
     /// Pauses the agent: from here every tool call waits, routine ones too. Revives no late ask.
     pub fn take_over(&mut self, now: Instant) {
+        self.pause(now);
+        if let State::Watched { asks, .. } = &mut self.state {
+            asks.values_mut().for_each(|ask| ask.deadline = now + self.patience);
+        }
+    }
+
+    /// The same, but not by the viewer. So it is no reason to give what waits more time.
+    pub fn pause(&mut self, now: Instant) {
         self.expire(now);
-        if let State::Watched { turn, asks, allowed } = &mut self.state {
+        if let State::Watched { turn, allowed, .. } = &mut self.state {
             *turn = Turn::Human;
             allowed.clear();
-            asks.values_mut().for_each(|ask| ask.deadline = now + self.patience);
         }
     }
 
@@ -334,6 +341,11 @@ impl Gate {
         for ask in asks.values_mut() {
             ask.deadline = now + self.patience;
         }
+    }
+
+    /// Someone watches, and the agent may act.
+    pub fn is_agents_turn(&self) -> bool {
+        matches!(self.state, State::Watched { turn: Turn::Agent, .. })
     }
 
     pub fn is_humans_turn(&self) -> bool {
@@ -585,6 +597,26 @@ mod tests {
         }
         b.gate.expire(end);
         assert_eq!(rx.try_recv(), Ok(TIMED_OUT));
+    }
+
+    #[test]
+    fn a_pause_by_someone_else_revokes_but_gives_no_more_time() {
+        let mut b = Bench::watched();
+        let (_, mut rx) = b.risky();
+        let end = b.now + PATIENCE;
+        b.gate.viewer_away(PHONE, b.now);
+        b.now += SECOND * 110;
+        b.gate.viewer_paired(PHONE, b.now);
+        b.gate.pause(b.now);
+        assert!(b.gate.is_humans_turn() && is_waiting(&mut rx));
+        b.gate.viewer_away(PHONE, b.now);
+        assert_eq!(b.gate.held(), Some((1, end)));
+
+        let mut b = Bench::watched();
+        let (id, _rx) = b.risky();
+        b.gate.decide(id, true, b.now);
+        b.gate.pause(b.now);
+        assert_eq!(b.gate.deliver(id), TOO_LATE);
     }
 
     #[test]

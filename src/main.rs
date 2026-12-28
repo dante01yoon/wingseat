@@ -6,18 +6,21 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use wingseat::gate::Vendor;
 use wingseat::host::{Config, Host};
-use wingseat::input::{Injector, InputSink};
+use wingseat::input::{Injector, InputSink, uses_of_this_mac};
 use wingseat::media::Source;
 use wingseat::{agent, doctor, hook, launch, qr};
 
 const USAGE: &str = "\
 Watch the AI agent working on your Mac from any browser, approve what matters, take over any time.
 
-  wingseat host [--listen IP:PORT] [--control] [--test-pattern]
+  wingseat host [--listen IP:PORT] [--control] [--pause-on-local-input] [--test-pattern]
       Show this Mac's screen and answer approvals. Prints a single-use link for the viewer,
       and a QR code of it if you listen on a LAN or Tailscale address.
       --listen         a loopback, LAN or Tailscale address (default 127.0.0.1:7878)
       --control        let the viewer use the mouse and keyboard (default: view-only)
+      --pause-on-local-input
+                       pause the agent when someone uses this Mac's own mouse or keyboard, until the
+                       viewer hands back (default: only the viewer can pause)
       --test-pattern   stream a synthetic picture instead of the screen
       Ctrl-\\ in its terminal forgets every paired device and ends the viewer's connection.
 
@@ -76,12 +79,14 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
     let mut listen: SocketAddr = DEFAULT_LISTEN.parse()?;
     let mut source = Source::Screen;
     let mut control: Option<Box<dyn InputSink>> = None;
+    let (mut takes_control, mut local_uses) = (false, None);
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--listen" => listen = args.next().context("--listen needs IP:PORT")?.parse()?,
             "--test-pattern" => source = Source::TestPattern,
-            "--control" => control = Some(Box::new(permitted(Injector::system)?)),
+            "--control" => takes_control = true,
+            "--pause-on-local-input" => local_uses = Some(uses_of_this_mac as fn() -> u32),
             #[cfg(debug_assertions)]
             "--window-only" => {
                 source = Source::WindowOf(args.next().context("--window-only needs a process id")?.parse()?);
@@ -94,7 +99,12 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
             _ => bail!("unknown option {arg}\n\n{USAGE}"),
         }
     }
-    Ok(Config { listen, socket, patience: PATIENCE, source, control })
+    if takes_control && control.is_none() {
+        // The viewer's input must not count as someone's at the Mac.
+        let injector = if local_uses.is_some() { Injector::uncounted } else { Injector::system };
+        control = Some(Box::new(permitted(injector)?));
+    }
+    Ok(Config { listen, socket, patience: PATIENCE, source, control, local_uses })
 }
 
 fn permitted(injector: impl FnOnce() -> Injector) -> Result<Injector> {

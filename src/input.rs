@@ -103,6 +103,30 @@ impl Button {
     }
 }
 
+/// Changes with every pointer, button, scroll and key event from the Mac's own hardware. Needs no permission. Programs that
+/// post events where the hardware does also count.
+pub fn uses_of_this_mac() -> u32 {
+    use CGEventType as T;
+    let types = [
+        T::MouseMoved,
+        T::LeftMouseDown,
+        T::LeftMouseUp,
+        T::LeftMouseDragged,
+        T::RightMouseDown,
+        T::RightMouseUp,
+        T::RightMouseDragged,
+        T::OtherMouseDown,
+        T::OtherMouseUp,
+        T::OtherMouseDragged,
+        T::ScrollWheel,
+        T::KeyDown,
+        T::KeyUp,
+        T::FlagsChanged,
+    ];
+    let count = |kind| CGEventSource::counter_for_event_type(CGEventSourceStateID::HIDSystemState, kind);
+    types.into_iter().map(count).fold(0, u32::wrapping_add)
+}
+
 const RETURN: u16 = 36;
 /// One event carries at most this many UTF-16 units.
 const TEXT_PER_EVENT: usize = 20;
@@ -122,6 +146,14 @@ impl Injector {
     /// Posts to the whole session, as if from the Mac's own mouse and keyboard.
     pub fn system() -> Self {
         Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)), main_display_bounds)
+    }
+
+    /// The same, one step later, where [`uses_of_this_mac`] does not count it.
+    pub fn uncounted() -> Self {
+        Self::new(
+            |event| CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event)),
+            main_display_bounds,
+        )
     }
 
     /// Posts to one process only, as if its screen were the test pattern's. For `bench/ios.mjs`, so

@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
+use serde::Serialize;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
@@ -21,6 +22,8 @@ use crate::media::Source;
 use crate::{agent, viewer};
 
 const EXPIRY_TICK: Duration = Duration::from_millis(250);
+/// How often we look whether someone uses the Mac itself.
+const LOOK_TICK: Duration = Duration::from_millis(20);
 /// Longer than a launcher takes to insist.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(6);
 /// Lets the last messages reach the viewer and the launcher before the process exits.
@@ -36,6 +39,8 @@ pub struct Config {
     pub source: Source,
     /// `None` is view-only: there is then nothing in the process that could inject input.
     pub control: Option<Box<dyn InputSink>>,
+    /// Pauses the agent when this number changes. See [`uses_of_this_mac`](crate::input::uses_of_this_mac).
+    pub local_uses: Option<fn() -> u32>,
 }
 
 /// One stay of one viewer, numbered from 1. A connection that has been replaced or revoked holds an old
@@ -69,13 +74,34 @@ struct Reins {
     control: Option<Box<dyn InputSink>>,
     /// The latest viewer. Never reused.
     latest: ViewerId,
-    /// Who took control last. A viewer that comes back finds the pause, but has to take control again.
-    driver: ViewerId,
+    /// Who took the turn last. A viewer that comes back finds the pause, but has to take control again.
+    driver: Driver,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Driver {
+    Viewer(ViewerId),
+    /// Someone at the Mac itself.
+    Local,
+}
+
+/// Whose hands the human's turn is in.
+#[derive(Debug, PartialEq, Serialize)]
+pub(crate) struct Hands {
+    /// This viewer has the mouse and keyboard.
+    has_control: bool,
+    /// The agent is paused because someone used the Mac itself.
+    is_local: bool,
 }
 
 impl Reins {
     fn has_control(&self, viewer: ViewerId) -> bool {
-        self.control.is_some() && self.gate.is_humans_turn() && self.driver == viewer
+        self.control.is_some() && self.gate.is_humans_turn() && self.driver == Driver::Viewer(viewer)
+    }
+
+    fn hands(&self, viewer: ViewerId) -> Hands {
+        let is_local = self.gate.is_humans_turn() && self.driver == Driver::Local;
+        Hands { has_control: self.has_control(viewer), is_local }
     }
 }
 
@@ -101,7 +127,7 @@ impl Viewing<'_> {
 
     pub(crate) fn take_over(&mut self) {
         self.gate().take_over(Instant::now());
-        self.reins.driver = self.viewer;
+        self.reins.driver = Driver::Viewer(self.viewer);
     }
 
     pub(crate) fn hand_back(&mut self) {
@@ -189,7 +215,12 @@ impl Host {
             can_control: control.is_some(),
             present: AtomicU64::new(NOBODY),
             pending_revokes: AtomicUsize::new(0),
-            reins: Mutex::new(Reins { gate: Gate::new(patience), control, latest: NOBODY, driver: NOBODY }),
+            reins: Mutex::new(Reins {
+                gate: Gate::new(patience),
+                control,
+                latest: NOBODY,
+                driver: Driver::Local,
+            }),
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
             log,
@@ -224,6 +255,7 @@ impl Host {
             result = viewer::serve(http, host.clone(), Arc::new(on_link)) => result,
             result = agent::serve(agents, host.clone()) => result,
             () = host.expire_asks() => Ok(()),
+            () = host.pause_on_local_use(config.local_uses) => Ok(()),
             () = async { host.shutdown().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
         };
         let _ = std::fs::remove_file(&config.socket);
@@ -302,11 +334,11 @@ impl Host {
         self.reins(|reins| reins.gate.deliver(id))
     }
 
-    /// Also says whether this viewer has the mouse and keyboard. `None` if it is not the viewer any more.
-    pub(crate) fn status(&self, viewer: ViewerId) -> Option<(Status, bool)> {
+    /// `None` if it is not the viewer any more.
+    pub(crate) fn status(&self, viewer: ViewerId) -> Option<(Status, Hands)> {
         let reins = self.reins.lock().unwrap();
         let status = self.is_present(viewer).then(|| reins.gate.status(Instant::now())).flatten()?;
-        Some((status, reins.has_control(viewer)))
+        Some((status, reins.hands(viewer)))
     }
 
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
@@ -464,6 +496,33 @@ impl Host {
             tick.tick().await;
             if self.reins(|reins| reins.gate.expire(Instant::now())) {
                 self.changed();
+            }
+        }
+    }
+
+    /// Someone at the Mac has the turn as soon as they touch it, and only the viewer hands it back. While
+    /// nobody watches there is nothing to pause.
+    async fn pause_on_local_use(&self, uses: Option<fn() -> u32>) {
+        let Some(uses) = uses else { return std::future::pending().await };
+        let mut tick = tokio::time::interval(LOOK_TICK);
+        let mut before = uses();
+        loop {
+            tick.tick().await;
+            let now = uses();
+            if now == std::mem::replace(&mut before, now) {
+                continue;
+            }
+            let is_new = self.reins(|reins| {
+                let is_new = reins.gate.is_agents_turn();
+                if is_new {
+                    reins.gate.pause(Instant::now());
+                    reins.driver = Driver::Local;
+                }
+                is_new
+            });
+            if is_new {
+                self.changed();
+                eprintln!("Someone used this Mac. The agent is paused until the viewer hands back.");
             }
         }
     }
@@ -712,12 +771,12 @@ mod tests {
         let (host, mac) = Unlucky::mac("again");
         let viewer = pair(&host);
         host.as_viewer(viewer, |viewing| viewing.take_over());
-        assert!(host.status(viewer).unwrap().1);
+        assert!(host.status(viewer).unwrap().1.has_control);
         let (_, secret) = host.seated().unwrap();
         host.leave(true);
         let back = host.come_back(&secret, Some(HOME)).await.unwrap();
-        let (status, has_control) = host.status(back).unwrap();
-        assert_eq!((status.turn, has_control), (Turn::Human, false));
+        let (status, hands) = host.status(back).unwrap();
+        assert_eq!((status.turn, hands.has_control), (Turn::Human, false));
         host.as_viewer(back, KEY);
         assert_eq!(mac.seen(), ["release"]);
         host.as_viewer(back, |viewing| viewing.take_over());
