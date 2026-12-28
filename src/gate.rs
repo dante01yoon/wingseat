@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use crate::auth::DeviceId;
 use crate::card::Card;
 
 /// Whose agent is asking.
@@ -81,6 +82,9 @@ pub struct ToolCall {
 }
 
 pub type AskId = u64;
+/// What an answer has to name: one ask, as it was shown to one viewer. When the viewer comes back, the
+/// ask gets a new one, so an answer from before the interruption fits nothing.
+pub type Question = u64;
 
 /// Who may act right now. One value, so "the human is typing while the agent runs" cannot exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,7 +99,14 @@ enum State {
     Unwatched {
         next_turn: Turn,
     },
-    /// Asks live in here because without a viewer there is nobody to answer them.
+    /// The viewer left and may come back. Until then nothing can be allowed, and nothing passes.
+    /// Only that device finds the asks again, and only before `until`.
+    Away {
+        device: DeviceId,
+        until: Instant,
+        turn: Turn,
+        asks: BTreeMap<AskId, Ask>,
+    },
     Watched {
         turn: Turn,
         asks: BTreeMap<AskId, Ask>,
@@ -109,6 +120,8 @@ struct Ask {
     call: ToolCall,
     bytes: usize,
     deadline: Instant,
+    question: Question,
+    was_held: bool,
     verdict: oneshot::Sender<Verdict>,
 }
 
@@ -121,7 +134,8 @@ impl Ask {
 
 pub struct Gate {
     state: State,
-    next_id: AskId,
+    /// For both [`AskId`] and [`Question`], so that neither is ever used twice.
+    next_id: u64,
     patience: Duration,
 }
 
@@ -134,7 +148,7 @@ pub struct Status {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct AskStatus {
-    pub id: AskId,
+    pub id: Question,
     pub vendor: Vendor,
     pub purpose: Purpose,
     pub tool: String,
@@ -142,30 +156,35 @@ pub struct AskStatus {
     #[serde(flatten)]
     pub card: Card,
     pub expires_in_ms: u64,
+    /// It waited while the viewer was away.
+    pub was_held: bool,
 }
 
 impl Gate {
-    /// `patience` is how long an ask waits for a human before it is denied.
+    /// `patience` is how long an ask waits for a human before it is denied, and also how long a viewer
+    /// may be away before nothing waits any more.
     pub fn new(patience: Duration) -> Self {
         Self { state: State::Unwatched { next_turn: Turn::Agent }, next_id: 1, patience }
     }
 
     /// An agent wants to run a tool. Returns the id of the ask if it has to wait.
     pub fn ask(&mut self, call: ToolCall, verdict: oneshot::Sender<Verdict>, now: Instant) -> Option<AskId> {
+        self.expire(now);
         let bytes = call.tool.len() + call.cwd.len() + call.input.to_string().len();
-        let ask = Ask { call, bytes, deadline: now + self.patience, verdict };
+        let id = self.next_id;
+        let deadline = now + self.patience;
+        let ask = Ask { call, bytes, deadline, question: id, was_held: false, verdict };
         match &mut self.state {
             State::Unwatched { .. } => ask.answer(NO_VIEWER),
             State::Stopped => ask.answer(STOPPED),
             State::Watched { turn: Turn::Agent, .. } if is_routine(&ask.call) => ask.answer(Verdict::Pass),
-            State::Watched { asks, .. }
+            State::Watched { asks, .. } | State::Away { asks, .. }
                 if asks.len() >= MAX_ASKS
                     || asks.values().map(|ask| ask.bytes).sum::<usize>() + bytes > MAX_WAITING_BYTES =>
             {
                 ask.answer(TOO_MANY)
             }
-            State::Watched { asks, .. } => {
-                let id = self.next_id;
+            State::Watched { asks, .. } | State::Away { asks, .. } => {
                 self.next_id += 1;
                 asks.insert(id, ask);
                 return Some(id);
@@ -176,9 +195,13 @@ impl Gate {
 
     /// The agent gave up waiting.
     pub fn withdraw(&mut self, id: AskId) {
-        if let State::Watched { asks, allowed, .. } = &mut self.state {
-            asks.remove(&id);
-            allowed.remove(&id);
+        match &mut self.state {
+            State::Watched { asks, allowed, .. } => {
+                asks.remove(&id);
+                allowed.remove(&id);
+            }
+            State::Away { asks, .. } => drop(asks.remove(&id)),
+            State::Unwatched { .. } | State::Stopped => {}
         }
     }
 
@@ -193,20 +216,20 @@ impl Gate {
                     TOO_LATE
                 }
             }
-            State::Unwatched { .. } => TOO_LATE,
+            State::Unwatched { .. } | State::Away { .. } => TOO_LATE,
             State::Stopped => STOPPED,
         }
     }
 
-    /// The human answered. An allow counts once it is [delivered](Self::deliver). Stale ids are
-    /// ignored, and nothing is allowed while the agent is paused.
-    pub fn decide(&mut self, id: AskId, allow: bool, now: Instant) {
+    /// The human answered. An allow counts once it is [delivered](Self::deliver). Stale questions
+    /// are ignored, and nothing is allowed while the agent is paused.
+    pub fn decide(&mut self, question: Question, allow: bool, now: Instant) {
         self.expire(now);
         let State::Watched { turn, asks, allowed } = &mut self.state else { return };
         if allow && *turn == Turn::Human {
             return;
         }
-        if let Some(ask) = asks.remove(&id) {
+        if let Some((id, ask)) = asks.extract_if(.., |_, ask| ask.question == question).next() {
             if allow {
                 allowed.insert(id);
             }
@@ -214,10 +237,21 @@ impl Gate {
         }
     }
 
-    /// Denies every ask nobody answered in time. While the human has the turn asks are parked, not
-    /// ignored, so their clock restarts in [`hand_back`](Self::hand_back). Returns whether any expired.
+    /// Denies every ask nobody answered in time, and all of them once the viewer was away for too long.
+    /// While the human is there and has the turn asks are parked, not ignored, so their clock restarts in
+    /// [`hand_back`](Self::hand_back). Returns whether any expired.
     pub fn expire(&mut self, now: Instant) -> bool {
-        let State::Watched { turn: Turn::Agent, asks, .. } = &mut self.state else { return false };
+        if let State::Away { until, turn, asks, .. } = &self.state
+            && *until <= now
+        {
+            let (next_turn, any) = (*turn, !asks.is_empty());
+            self.end(State::Unwatched { next_turn }, TIMED_OUT);
+            return any;
+        }
+        let (State::Watched { turn: Turn::Agent, asks, .. } | State::Away { asks, .. }) = &mut self.state
+        else {
+            return false;
+        };
         let before = asks.len();
         for (_, ask) in asks.extract_if(.., |_, ask| ask.deadline <= now) {
             ask.answer(TIMED_OUT);
@@ -225,16 +259,54 @@ impl Gate {
         asks.len() < before
     }
 
-    pub fn viewer_paired(&mut self) {
-        if let State::Unwatched { next_turn: turn } = self.state {
-            self.state = State::Watched { turn, asks: BTreeMap::new(), allowed: BTreeSet::new() };
+    /// What waited for this very device is asked again. What waited for another one is denied.
+    pub fn viewer_paired(&mut self, device: DeviceId, now: Instant) {
+        self.expire(now);
+        if matches!(self.state, State::Away { device: away, .. } if away != device) {
+            self.viewer_lost();
+        }
+        let (turn, mut asks) = match &mut self.state {
+            State::Away { turn, asks, .. } => (*turn, std::mem::take(asks)),
+            State::Unwatched { next_turn } => (*next_turn, BTreeMap::new()),
+            State::Watched { .. } | State::Stopped => return,
+        };
+        if turn == Turn::Agent {
+            pass_routine(&mut asks);
+        }
+        for ask in asks.values_mut() {
+            (ask.question, ask.was_held) = (self.next_id, true);
+            self.next_id += 1;
+        }
+        self.state = State::Watched { turn, asks, allowed: BTreeSet::new() };
+    }
+
+    /// The viewer is gone and cannot come back.
+    pub fn viewer_lost(&mut self) {
+        if let State::Watched { turn, .. } | State::Away { turn, .. } = self.state {
+            self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST);
         }
     }
 
-    pub fn viewer_lost(&mut self) {
-        if let State::Watched { turn, .. } = self.state {
-            self.end(State::Unwatched { next_turn: turn }, VIEWER_LOST);
+    /// The viewer is gone and may come back. No clock gets longer by that. A parked ask had none, so it
+    /// starts now, but only the first time: a page comes back by itself, which is no sign of a human.
+    /// What was allowed but not delivered is revoked.
+    pub fn viewer_away(&mut self, device: DeviceId, now: Instant) {
+        self.expire(now);
+        if let State::Watched { turn, asks, .. } = &mut self.state {
+            let (turn, mut asks) = (*turn, std::mem::take(asks));
+            if turn == Turn::Human {
+                for ask in asks.values_mut().filter(|ask| !ask.was_held) {
+                    ask.deadline = now + self.patience;
+                }
+            }
+            self.state = State::Away { device, until: now + self.patience, turn, asks };
         }
+    }
+
+    /// How many asks wait for the viewer to come back, and when the last of them is denied.
+    pub fn held(&self) -> Option<(usize, Instant)> {
+        let State::Away { until, asks, .. } = &self.state else { return None };
+        asks.values().map(|ask| ask.deadline.min(*until)).max().map(|last| (asks.len(), last))
     }
 
     /// Terminal: nothing leaves [`State::Stopped`].
@@ -245,9 +317,10 @@ impl Gate {
     /// Pauses the agent: from here every tool call waits, routine ones too. Revives no late ask.
     pub fn take_over(&mut self, now: Instant) {
         self.expire(now);
-        if let State::Watched { turn, allowed, .. } = &mut self.state {
+        if let State::Watched { turn, asks, allowed } = &mut self.state {
             *turn = Turn::Human;
             allowed.clear();
+            asks.values_mut().for_each(|ask| ask.deadline = now + self.patience);
         }
     }
 
@@ -257,9 +330,7 @@ impl Gate {
             return;
         }
         *turn = Turn::Agent;
-        for (_, ask) in asks.extract_if(.., |_, ask| is_routine(&ask.call)) {
-            ask.answer(Verdict::Pass);
-        }
+        pass_routine(asks);
         for ask in asks.values_mut() {
             ask.deadline = now + self.patience;
         }
@@ -272,24 +343,33 @@ impl Gate {
     /// `None` when there is no viewer to show it to.
     pub fn status(&self, now: Instant) -> Option<Status> {
         let State::Watched { turn, asks, .. } = &self.state else { return None };
-        let asks = asks.iter().map(|(&id, ask)| AskStatus {
-            id,
+        let asks = asks.values().map(|ask| AskStatus {
+            id: ask.question,
             vendor: ask.call.vendor,
             purpose: ask.call.purpose,
             tool: ask.call.tool.clone(),
             cwd: ask.call.cwd.clone(),
             card: Card::of(&ask.call),
             expires_in_ms: ask.deadline.saturating_duration_since(now).as_millis() as u64,
+            was_held: ask.was_held,
         });
         Some(Status { turn: *turn, asks: asks.collect() })
     }
 
     fn end(&mut self, next: State, verdict: Verdict) {
-        if let State::Watched { asks, .. } = std::mem::replace(&mut self.state, next) {
+        if let State::Watched { asks, .. } | State::Away { asks, .. } =
+            std::mem::replace(&mut self.state, next)
+        {
             for ask in asks.into_values() {
                 ask.answer(verdict);
             }
         }
+    }
+}
+
+fn pass_routine(asks: &mut BTreeMap<AskId, Ask>) {
+    for (_, ask) in asks.extract_if(.., |_, ask| is_routine(&ask.call)) {
+        ask.answer(Verdict::Pass);
     }
 }
 
@@ -303,6 +383,9 @@ mod tests {
     use tokio::sync::oneshot::error::TryRecvError;
 
     const PATIENCE: Duration = Duration::from_secs(120);
+    const SECOND: Duration = Duration::from_secs(1);
+    const PHONE: DeviceId = 1;
+    const TABLET: DeviceId = 2;
 
     struct Bench {
         gate: Gate,
@@ -312,8 +395,9 @@ mod tests {
     impl Bench {
         fn watched() -> Self {
             let mut gate = Gate::new(PATIENCE);
-            gate.viewer_paired();
-            Self { gate, now: Instant::now() }
+            let now = Instant::now();
+            gate.viewer_paired(PHONE, now);
+            Self { gate, now }
         }
 
         fn ask(&mut self, tool: &str) -> (Option<AskId>, oneshot::Receiver<Verdict>) {
@@ -391,11 +475,127 @@ mod tests {
         let (id, mut rx) = b.risky();
         b.gate.viewer_lost();
         assert_eq!(rx.try_recv(), Ok(VIEWER_LOST));
-        b.gate.viewer_paired();
+        b.gate.viewer_paired(PHONE, b.now);
         let (fresh, mut fresh_rx) = b.risky();
         assert_ne!(id, fresh);
         b.gate.decide(id, true, b.now);
         assert!(is_waiting(&mut fresh_rx));
+    }
+
+    /// The questions on the viewer's screen, and the seconds each has left.
+    fn shown(b: &Bench) -> Vec<(Question, u64)> {
+        let asks = b.gate.status(b.now).expect("someone watches").asks;
+        asks.iter().map(|ask| (ask.id, ask.expires_in_ms / 1000)).collect()
+    }
+
+    #[test]
+    fn what_waits_is_asked_again_when_the_same_device_comes_back() {
+        let mut b = Bench::watched();
+        let (id, mut rx) = b.risky();
+        b.now += SECOND * 50;
+        b.gate.viewer_away(PHONE, b.now);
+        assert_eq!(b.gate.held(), Some((1, b.now + SECOND * 70)));
+        assert_eq!(b.gate.status(b.now), None);
+        b.gate.decide(id, true, b.now);
+        assert!(is_waiting(&mut rx), "nobody is there to allow it");
+
+        b.now += SECOND * 40;
+        b.gate.viewer_paired(PHONE, b.now);
+        let [(question, 30)] = shown(&b)[..] else { panic!("the clock went on: {:?}", shown(&b)) };
+        assert!(b.gate.status(b.now).unwrap().asks[0].was_held);
+        b.gate.decide(id, true, b.now);
+        assert!(is_waiting(&mut rx), "an answer from before the interruption");
+        b.gate.decide(question, true, b.now);
+        assert_eq!((rx.try_recv(), b.gate.deliver(id)), (Ok(Verdict::Allow), Verdict::Allow));
+        assert_eq!(b.gate.deliver(id), TOO_LATE, "once");
+    }
+
+    #[test]
+    fn being_away_makes_no_clock_longer() {
+        let mut b = Bench::watched();
+        let (id, mut asked_before) = b.risky();
+        b.now += SECOND * 50;
+        b.gate.viewer_away(PHONE, b.now);
+        b.now += SECOND * 60;
+        let (_, mut asked_meanwhile) = b.risky();
+        assert_eq!(b.gate.held(), Some((2, b.now + SECOND * 60)), "two minutes away, not two for each");
+        b.now += SECOND * 10;
+        b.gate.expire(b.now);
+        assert_eq!(asked_before.try_recv(), Ok(TIMED_OUT));
+        assert!(is_waiting(&mut asked_meanwhile));
+
+        b.now += SECOND * 50;
+        // Coming back is too late, also if the expiry tick has not run yet.
+        b.gate.viewer_paired(PHONE, b.now);
+        assert_eq!(asked_meanwhile.try_recv(), Ok(TIMED_OUT));
+        assert!(shown(&b).is_empty());
+        b.gate.decide(id, true, b.now);
+        assert!(matches!(b.gate.deliver(id), Verdict::Deny(_)));
+
+        b.gate.viewer_away(PHONE, b.now);
+        b.now += PATIENCE;
+        assert_eq!(b.ask("Bash").1.try_recv(), Ok(NO_VIEWER), "away for too long is gone");
+    }
+
+    #[test]
+    fn what_waits_for_one_device_is_not_shown_to_another() {
+        let mut b = Bench::watched();
+        let (id, mut rx) = b.risky();
+        b.gate.viewer_away(PHONE, b.now);
+        b.gate.viewer_paired(TABLET, b.now);
+        assert_eq!(rx.try_recv(), Ok(VIEWER_LOST));
+        b.gate.decide(id, true, b.now);
+        assert!(matches!(b.gate.deliver(id), Verdict::Deny(_)));
+        b.gate.viewer_away(TABLET, b.now);
+        b.gate.viewer_paired(PHONE, b.now);
+        assert!(shown(&b).is_empty(), "nor does it return to the first");
+    }
+
+    #[test]
+    fn a_routine_call_waits_for_the_viewer_too() {
+        let mut b = Bench::watched();
+        b.gate.viewer_away(PHONE, b.now);
+        let (_, mut back_in_time) = b.ask("Read");
+        assert!(is_waiting(&mut back_in_time));
+        b.gate.viewer_paired(PHONE, b.now);
+        assert_eq!(back_in_time.try_recv(), Ok(Verdict::Pass));
+        b.gate.viewer_away(PHONE, b.now);
+        let (_, mut too_late) = b.ask("Read");
+        b.gate.expire(b.now + PATIENCE);
+        assert_eq!(too_late.try_recv(), Ok(TIMED_OUT));
+    }
+
+    /// While the human has the turn no clock runs, unless they are away.
+    #[test]
+    fn a_pause_does_not_hold_forever_without_a_viewer() {
+        let mut b = Bench::watched();
+        let (_, mut rx) = b.risky();
+        b.gate.take_over(b.now);
+        b.now += PATIENCE * 3;
+        b.gate.viewer_away(PHONE, b.now);
+        let end = b.now + PATIENCE;
+        assert_eq!(b.gate.held(), Some((1, end)));
+        // The page comes and goes by itself.
+        for _ in 0..3 {
+            b.now += SECOND * 30;
+            b.gate.viewer_paired(PHONE, b.now);
+            assert!(is_waiting(&mut rx) && b.gate.is_humans_turn(), "still on hold");
+            b.gate.viewer_away(PHONE, b.now);
+            assert_eq!(b.gate.held(), Some((1, end)), "that is no reason for more time");
+        }
+        b.gate.expire(end);
+        assert_eq!(rx.try_recv(), Ok(TIMED_OUT));
+    }
+
+    #[test]
+    fn stop_and_a_revoke_deny_what_is_held() {
+        for (end, reason) in [(Gate::stop as fn(&mut Gate), STOPPED), (Gate::viewer_lost, VIEWER_LOST)] {
+            let mut b = Bench::watched();
+            let (_, mut rx) = b.risky();
+            b.gate.viewer_away(PHONE, b.now);
+            end(&mut b.gate);
+            assert_eq!((rx.try_recv(), b.gate.held()), (Ok(reason), None));
+        }
     }
 
     #[test]
@@ -404,7 +604,7 @@ mod tests {
         b.gate.take_over(b.now);
         b.gate.viewer_lost();
         assert_eq!(b.ask("Read").1.try_recv(), Ok(NO_VIEWER));
-        b.gate.viewer_paired();
+        b.gate.viewer_paired(PHONE, b.now);
         assert!(b.ask("Read").0.is_some(), "still paused");
     }
 
@@ -446,13 +646,17 @@ mod tests {
     #[test]
     fn an_allow_that_was_not_delivered_yet_can_still_be_revoked() {
         type Change = fn(&mut Gate);
-        let revoking: [Change; 4] = [
+        let revoking: [Change; 5] = [
             |gate| gate.take_over(Instant::now()),
             Gate::stop,
             Gate::viewer_lost,
             |gate| {
                 gate.viewer_lost();
-                gate.viewer_paired();
+                gate.viewer_paired(PHONE, Instant::now());
+            },
+            |gate| {
+                gate.viewer_away(PHONE, Instant::now());
+                gate.viewer_paired(PHONE, Instant::now());
             },
         ];
         for change in revoking {
@@ -498,7 +702,7 @@ mod tests {
         b.gate.stop();
         assert_eq!(rx.try_recv(), Ok(STOPPED));
         b.gate.viewer_lost();
-        b.gate.viewer_paired();
+        b.gate.viewer_paired(PHONE, b.now);
         assert_eq!(b.ask("Read").1.try_recv(), Ok(STOPPED));
         assert_eq!(b.gate.status(b.now), None);
     }

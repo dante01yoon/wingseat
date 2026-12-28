@@ -70,6 +70,12 @@ impl TestHost {
         Link::parse(&link)
     }
 
+    /// The one that comes when a viewer has said nothing for ten seconds.
+    pub async fn link_after_silence(&mut self) -> Link {
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        self.link().await
+    }
+
     pub fn no_more_links(&mut self) -> bool {
         self.links.try_recv().is_err()
     }
@@ -158,6 +164,11 @@ impl Viewer {
         self.send_raw(Message::text(message.to_string())).await;
     }
 
+    /// The host may have hung up already.
+    pub async fn try_send(&mut self, message: Value) -> Result<(), tungstenite::Error> {
+        self.socket.send(Message::text(message.to_string())).await
+    }
+
     pub async fn send_raw(&mut self, message: Message) {
         self.socket.send(message).await.unwrap();
     }
@@ -201,7 +212,7 @@ pub async fn host_process(listen: &str) -> (Child, Lines<BufReader<ChildStdout>>
         .arg(&socket)
         .args(["--listen", listen, "--test-pattern"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .unwrap();
@@ -252,6 +263,12 @@ pub async fn hook_with_stdin(vendor: &str, socket: &Path, stdin: &str) -> Child 
         .unwrap();
     child.stdin.take().unwrap().write_all(stdin.as_bytes()).await.unwrap();
     child
+}
+
+/// Nothing has answered this hook yet.
+pub async fn assert_waits(hook: &mut Child) {
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(hook.try_wait().unwrap().is_none(), "it waits");
 }
 
 /// Exit code 2 with a reason is the one way to be sure neither agent runs the tool.

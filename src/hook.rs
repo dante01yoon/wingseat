@@ -21,7 +21,7 @@ const BLOCK: u8 = 2;
 /// the turn for a while.
 pub const TIMEOUT_SECS: u32 = 3600;
 /// We give up first, because only we can say why.
-const GIVE_UP: Duration = Duration::from_secs(TIMEOUT_SECS as u64 - 60);
+pub const GIVE_UP: Duration = Duration::from_secs(TIMEOUT_SECS as u64 - 60);
 /// Codex can type into a running command without telling its hooks. An approved command therefore
 /// gets an empty standard input, or approving `python3` would approve whatever is typed later.
 /// This does not stop a command that opens `/dev/tty` itself.

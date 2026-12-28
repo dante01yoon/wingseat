@@ -32,7 +32,10 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
 All take --socket PATH before other options to use a socket other than ~/.wingseat/agent.sock.";
 
 const DEFAULT_LISTEN: &str = "127.0.0.1:7878";
+/// The page and the README say two minutes.
 const PATIENCE: Duration = Duration::from_secs(120);
+// If an agent gave up on the hook first, it would be up to the agent what happens then.
+const _: () = assert!(PATIENCE.as_secs() < hook::GIVE_UP.as_secs());
 
 fn main() -> Result<ExitCode> {
     let mut args = std::env::args().skip(1).peekable();

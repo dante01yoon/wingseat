@@ -66,7 +66,7 @@ One message from the page can hold 64 KB. Typing that much took 0.21 seconds as 
 
 ## Random sessions
 
-`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in a few seconds. They make 98,474 simulated calls: 1,963 ended in a simulated delivery, 80,178 were refused, and the rest were withdrawn, routine or unfinished. The test found no delivery without a simulated Allow for that very call. A crash is the gate being dropped. These trials cover the gate, not the processes around it: no agent, hook or tool runs. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
+`cargo test --test random` plays 5,000 random sessions of 80 steps against the gate, in a few seconds. They make 97,950 simulated calls: 1,619 ended in a simulated delivery, 81,513 were refused, and the rest were withdrawn, routine or unfinished. The test found no delivery without a simulated Allow for that very call. A crash is the gate being dropped. These trials cover the gate, not the processes around it: no agent, hook or tool runs. `tests/safety.rs` and `bench/agents.mjs` cover those with a few fixed cases each.
 
 ## Cost
 
@@ -112,7 +112,7 @@ These pass too, once each per run:
 - Delete inside a syllable, at once and after a pause. ⌘ with a letter right after an open syllable.
 - Turning the phone, with and without the keyboard.
 - Reading a request, allowing it with two taps, denying it. Stop with one tap, and with two. Its first tap pauses the host also over the open Session, and on the side with ⌘ waiting or the keyboard open.
-- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is refused. The page then comes back by itself with a picture.
+- Going to the background for 3 and 12 seconds, and a locked screen for 12 seconds. After 12 seconds nobody watches and a request is held. The page then comes back by itself, with a picture and the request.
 - A reload. On the same Mac it needs a new link, as intended.
 
 The simulator lets a page in the background go on, so the script stops Safari's page process for that time.

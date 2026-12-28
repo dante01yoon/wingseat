@@ -108,7 +108,7 @@ async function take(name, prompt, { isProxied = false, prepare = async () => {},
       createInterface({ input: agent.stderr }).on("line", (line) => log("stderr", line));
       ended = once(agent, "exit").then(() => log("exit"));
     },
-    end: () => within(40_000, "the agent's end", ended),
+    end: (ms = 40_000) => within(ms, "the agent's end", ended),
     async slide(from, to, ms) { log("touch", { label: "slide", path: [from, to], ms }); await touch([slide(from, to, { ms })]); },
   };
   await prepare(tools);
@@ -198,7 +198,7 @@ await take("no-answer", "Delete photos.", { isProxied: true }, async ({ ask, end
   proxy.cut();
   log("cut");
   await shows("Connection lost");
-  await end();
+  await end(170_000); // the host holds the request for two minutes
   assert.ok(isThere("photos"));
 });
 

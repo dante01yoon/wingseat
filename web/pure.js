@@ -42,6 +42,12 @@ export const heading = ({ vendor, purpose, tool }) =>
     ? `Let ${VENDORS[vendor]} use ${tool} outside its own sandbox?`
     : `Let ${VENDORS[vendor]} use ${tool}?`;
 
+/** What waited while this device was away, or null. @param {{was_held: boolean}[]} asks */
+export function heldNote(asks) {
+  const held = asks.filter((ask) => ask.was_held).length;
+  return held ? `${held} request${held === 1 ? "" : "s"} waited while you were away.` : null;
+}
+
 /**
  * Where a pointer is on the Mac's screen, as fractions of its width and height. The video is
  * letterboxed inside its element (`object-fit: contain`). Null on the black bars.

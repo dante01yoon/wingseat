@@ -1,12 +1,12 @@
 //! The human's side: serves the page and speaks to the one paired browser over a WebSocket.
 
 use std::convert::Infallible;
-use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as Cx, Poll};
 use std::time::Duration;
+use std::{fmt, io};
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -28,7 +28,7 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::auth::{Arrival, DeviceId, DeviceStatus, WayBack};
-use crate::gate::{AskId, Status};
+use crate::gate::{Question, Status};
 use crate::host::{Host, ViewerId, Viewing};
 use crate::input::InputEvent;
 use crate::log::Entry;
@@ -61,7 +61,7 @@ enum FromViewer {
         sent: f64,
     },
     Decide {
-        id: AskId,
+        id: Question,
         allow: bool,
     },
     TakeOver,
@@ -106,7 +106,10 @@ enum ToViewer {
     Status {
         #[serde(flatten)]
         status: Status,
+        /// The Mac grants control.
         can_control: bool,
+        /// This connection has it now.
+        has_control: bool,
     },
     Answer {
         sdp: String,
@@ -273,10 +276,11 @@ async fn open_socket(
         return StatusCode::FORBIDDEN.into_response();
     }
     upgrade.max_message_size(MAX_MESSAGE).on_upgrade(async move |mut socket| {
-        if let Some(paired) = arrive(&mut socket, &app, peer, &headers).await {
-            // Any error, including a malformed message, ends the viewer. Dropping `paired`
-            // then denies whatever was waiting.
+        if let Some(mut paired) = arrive(&mut socket, &app, peer, &headers).await {
+            // Any error ends the viewer. Dropping `paired` then frees the seat.
             if let Err(error) = attend(&mut socket, &paired).await {
+                // This was not the network, so nothing is held for whoever sent it.
+                paired.may_return &= !error.is::<Malformed>();
                 eprintln!("viewer disconnected: {error:#}");
             }
         }
@@ -308,8 +312,8 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
             return None;
         }
     };
-    let paired = Paired { app: app.clone(), viewer };
-    let greeting = paired.greeting(is_safe);
+    let paired = Paired { app: app.clone(), viewer, may_return: is_safe };
+    let greeting = paired.greeting();
     send(socket, &greeting).await.ok()?;
     matches!(greeting, ToViewer::Welcome { .. }).then_some(paired)
 }
@@ -318,13 +322,15 @@ async fn arrive(socket: &mut WebSocket, app: &App, peer: IpAddr, headers: &Heade
 struct Paired {
     app: App,
     viewer: ViewerId,
+    /// It has a secret to come back with, so what waits is held for it after this connection.
+    may_return: bool,
 }
 
 impl Paired {
     /// A refusal if the device was forgotten since it got the seat.
-    fn greeting(&self, is_safe: bool) -> ToViewer {
+    fn greeting(&self) -> ToViewer {
         match self.app.host.seated() {
-            Some((device, secret)) => ToViewer::Welcome { device, secret: is_safe.then_some(secret) },
+            Some((device, secret)) => ToViewer::Welcome { device, secret: self.may_return.then_some(secret) },
             None => ToViewer::Refused { busy: false },
         }
     }
@@ -332,7 +338,7 @@ impl Paired {
 
 impl Drop for Paired {
     fn drop(&mut self) {
-        self.app.host.leave();
+        self.app.host.leave(self.may_return);
         self.app.show_link();
     }
 }
@@ -369,7 +375,7 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
             message = socket.recv() => {
                 let message = message.context("closed")??;
                 match parse(message)? {
-                    FromViewer::Pair { .. } | FromViewer::Return { .. } => anyhow::bail!("already paired"),
+                    FromViewer::Pair { .. } | FromViewer::Return { .. } => return Err(Malformed.into()),
                     FromViewer::Offer { sdp } => {
                         video.shutdown().await;
                         let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
@@ -418,8 +424,9 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                 }
             }
             _ = changes.changed() => {
-                if let Some(status) = host.status(viewer) {
-                    send(socket, &ToViewer::Status { status, can_control: host.can_control }).await?;
+                if let Some((status, has_control)) = host.status(viewer) {
+                    let can_control = host.can_control;
+                    send(socket, &ToViewer::Status { status, can_control, has_control }).await?;
                 }
             }
             Some(ended) = video.join_next() => {
@@ -444,11 +451,23 @@ pub(crate) fn stream(
     session.run(move || host.is_present(viewer))
 }
 
+/// The viewer sent something that our page never would.
+#[derive(Debug)]
+struct Malformed;
+
+impl fmt::Display for Malformed {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("malformed message")
+    }
+}
+
+impl std::error::Error for Malformed {}
+
 fn parse(message: Message) -> Result<FromViewer> {
     match message {
-        Message::Text(text) => serde_json::from_str(&text).context("malformed message"),
+        Message::Text(text) => serde_json::from_str(&text).context(Malformed),
         Message::Close(_) => anyhow::bail!("closed"),
-        _ => anyhow::bail!("unexpected frame type"),
+        _ => Err(Malformed.into()),
     }
 }
 
@@ -470,7 +489,8 @@ mod tests {
 
     fn pair(app: &App) -> Paired {
         let token = app.host.new_token().expect("the seat is free");
-        Paired { app: app.clone(), viewer: app.host.pair(&token, "iPhone", HOME).unwrap() }
+        let viewer = app.host.pair(&token, "iPhone", HOME).unwrap();
+        Paired { app: app.clone(), viewer, may_return: true }
     }
 
     #[tokio::test]
@@ -482,9 +502,9 @@ mod tests {
         drop(paired);
 
         let viewer = host.come_back(&secret, Some(HOME)).await.unwrap();
-        let paired = Paired { app: app.clone(), viewer };
+        let paired = Paired { app: app.clone(), viewer, may_return: true };
         host.forget_all();
-        assert!(matches!(paired.greeting(true), ToViewer::Refused { busy: false }));
+        assert!(matches!(paired.greeting(), ToViewer::Refused { busy: false }));
         assert!(host.status(viewer).is_none(), "the gate has no viewer");
         assert_eq!(host.as_viewer(viewer, |viewing| viewing.stop()), None);
         drop(paired);
