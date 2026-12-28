@@ -175,6 +175,15 @@ const browser = await puppeteer.launch({
   // The host answers only to its own address, so the page has to believe that it is there.
   args: [`--host-resolver-rules=MAP ${link.host} ${HOME}:${await forwardTcp(Number(link.port))}`],
 });
+/** Of one core, since the last call. The host draws the pattern too. */
+let cpu = { at: 0, used: 0 };
+const cpuPercent = () => {
+  const time = execFileSync("ps", ["-o", "time=", "-p", host.pid], { encoding: "utf8" }).trim();
+  const now = { at: performance.now(), used: time.split(/[-:]/).reduce((sum, part) => sum * 60 + Number(part), 0) };
+  const percent = ((now.used - cpu.used) / (now.at - cpu.at)) * 100_000;
+  cpu = now;
+  return Number(percent.toFixed(1));
+};
 let missed = false;
 try {
   const page = await browser.newPage();
@@ -220,6 +229,7 @@ try {
 
   if (args.slides) {
     await sleep(SETTLE_MS);
+    cpuPercent();
     const samples = await watchSlides(page, 20, SLIDE_MS);
     const slides = [...Map.groupBy(samples, ({ drawn }) => drawn).values()].slice(1, -1);
     const middle = (values) => Number(percentile(values, 0.5).toFixed(1));
@@ -227,6 +237,7 @@ try {
     console.log(JSON.stringify({
       link: `${args.rate} Mbit/s, ${args.delay} ms each way`, slidesShown: `${slides.length} of about 18`,
       shownAfterMs: { p50: middle(shownAfter), max: Number(Math.max(...shownAfter).toFixed(1)) },
+      hostCpuPercentOfOneCore: cpuPercent(),
       detail: { atFirst: middle(slides.map((slide) => slide[0].detail)), atTheEnd: middle(slides.map((slide) => slide.at(-1).detail)), least: Number(Math.min(...slides.map((slide) => slide.at(-1).detail)).toFixed(1)) },
     }, null, 2));
     process.exit();
@@ -242,7 +253,7 @@ try {
     screen.requestVideoFrameCallback(collect);
     window.received = async () => {
       const video = [...(await window.peer.getStats()).values()].find(({ type }) => type === "inbound-rtp");
-      return { at: performance.now(), bytes: video.bytesReceived, keyframes: video.keyFramesDecoded };
+      return { at: performance.now(), bytes: video.bytesReceived, waited: video.jitterBufferDelay, emitted: video.jitterBufferEmittedCount, keyframes: video.keyFramesDecoded };
     };
   });
   await page.waitForSelector("#turn:not([hidden])");
@@ -253,6 +264,7 @@ try {
   await page.evaluate(() => (window.taps.length = window.frames.length = 0));
   const before = await page.evaluate(() => window.received());
   const droppedBefore = down.dropped;
+  cpuPercent();
 
   const { x, y } = await page.$eval("#screen", (video) => {
     const { left, top, width, height } = video.getBoundingClientRect();
@@ -265,6 +277,7 @@ try {
     await sleep(TAP_EVERY_MS * (0.5 + Math.random()));
   }
   const after = await page.evaluate(() => window.received());
+  const cpuUsed = cpuPercent();
   // A late one is late, not lost.
   await sleep(3000);
   const { taps, frames } = await page.evaluate(() => ({ taps: window.taps, frames: window.frames }));
@@ -293,12 +306,14 @@ try {
     tapActedOnMs: summary(acted),
     tapSeenMs: summary(seen),
     pictureAgeMs: summary(during.map(({ age }) => age)),
+    ofThatInTheBrowsersBufferMs: Math.round(((after.waited - before.waited) / (after.emitted - before.emitted)) * 1000),
     betweenPicturesMs: summary(gaps),
     fps: Number((during.length / seconds).toFixed(1)),
     megabitsPerSecond: Number((((after.bytes - before.bytes) * 8) / 1e6 / seconds).toFixed(2)),
     keyframes: after.keyframes - before.keyframes,
     packetsDropped: down.dropped - droppedBefore,
     firstPictureMs,
+    hostCpuPercentOfOneCore: cpuUsed,
     clockErrorMs: Number(((pageClock.trip + hostClock.trip) / 2).toFixed(1)),
   };
   console.log(JSON.stringify(result, null, 2));

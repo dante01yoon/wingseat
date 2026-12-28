@@ -3,26 +3,55 @@
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
+use str0m::bwe::{Bitrate, BweKind};
 use str0m::change::SdpOffer;
 use str0m::format::Codec;
 use str0m::media::{Frequency, MediaTime, Mid};
 use str0m::net::{Protocol, Receive};
+use str0m::rtp::Extension;
 use str0m::{Candidate, Event, IceConnectionState, Input, Output, Rtc, RtcConfig};
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{self, Receiver};
+use tokio::time::MissedTickBehavior;
 
 use super::capture::Capture;
 use super::encoder::Encoder;
 use super::pattern::Pattern;
-use super::{EncodedFrame, Source};
+use super::{EncodedFrame, HostTime, Source};
 
 /// Constrained Baseline is the one H.264 profile every WebRTC browser must decode.
 const H264_CONSTRAINED_BASELINE: u32 = 0x42e01f;
 /// Half a second. Older pictures are not worth sending.
 const MAX_WAITING_FRAMES: usize = 30;
+
+/// What the picture gets on a good network, in bits per second.
+const MAX_BITRATE: i64 = 12_000_000;
+/// Less would not make the picture follow any better, only harder to read.
+const MIN_BITRATE: i64 = 200_000;
+/// Before the first measurement. str0m probes for six times as much at once.
+const FIRST_ESTIMATE: Bitrate = Bitrate::mbps(3);
+/// More than the picture takes, so that a fast network is known to be fast and frames leave at once.
+const WANTED: Bitrate = Bitrate::mbps(50);
+
+/// The picture's bitrate on a network that carries `estimate`. The rest is for what the encoder
+/// overshoots, for repairs and for the WebSocket.
+fn bitrate_for(estimate: Bitrate) -> i64 {
+    (estimate.as_f64() * 0.8).clamp(MIN_BITRATE as f64, MAX_BITRATE as f64) as i64
+}
+
+/// A picture that did not change for this long is sent again.
+const STILL: Duration = Duration::from_millis(33);
+
+/// Tokio's own sleep takes up to a millisecond even if the time has passed. str0m wants to be called
+/// again at once after each paced packet, so that would allow only some 1000 packets a second.
+async fn until(deadline: Instant) {
+    if deadline > Instant::now() {
+        tokio::time::sleep_until(deadline.into()).await;
+    }
+}
 
 pub struct Session {
     rtc: Rtc,
@@ -53,14 +82,20 @@ impl Session {
 
         let mut config = RtcConfig::new()
             .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
-            .clear_codecs();
+            .clear_codecs()
+            // Without it, `playout_delay` below never leaves this Mac, and Chrome waits.
+            .set_extension(5, Extension::PlayoutDelay)
+            .enable_bwe(Some(FIRST_ESTIMATE))
+            // The mean of 3 s would be too late.
+            .set_bwe_smoothing(false);
         config.codec_config().add_h264(108.into(), Some(109.into()), true, H264_CONSTRAINED_BASELINE);
         let mut rtc = config.build(Instant::now());
+        rtc.bwe().set_bitrate(Bitrate::ZERO, WANTED);
         rtc.add_local_candidate(Candidate::host(address, "udp")?);
         let answer = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
 
         let (output, frames) = mpsc::channel(MAX_WAITING_FRAMES);
-        let encoder = Arc::new(Encoder::new(output));
+        let encoder = Arc::new(Encoder::new(output, bitrate_for(FIRST_ESTIMATE)));
         let session = Self { rtc, socket, address, source, encoder, frames, mid: None, _producer: None };
         Ok((answer, session))
     }
@@ -69,6 +104,8 @@ impl Session {
     /// Nothing leaves this Mac any more once `is_allowed` says no.
     pub async fn run(mut self, is_allowed: impl Fn() -> bool) -> Result<Infallible> {
         let mut packet = vec![0; 2000];
+        let mut still = tokio::time::interval(STILL);
+        still.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             // str0m requires a full drain after every single mutation.
             let deadline = loop {
@@ -92,7 +129,10 @@ impl Session {
                         self.encoder.refresh()?;
                     }
                 }
-                _ = tokio::time::sleep_until(deadline.into()) => {
+                _ = still.tick() => {
+                    self.encoder.repeat(HostTime(HostTime::now().0 - STILL.as_micros() as u64))?;
+                }
+                _ = until(deadline) => {
                     self.rtc.handle_input(Input::Timeout(Instant::now()))?;
                 }
             }
@@ -117,6 +157,14 @@ impl Session {
                 });
             }
             Event::KeyframeRequest(_) => self.encoder.refresh()?,
+            Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
+                // str0m probes for twice what we want. On a slow network that has to stay a small burst.
+                // The first event only repeats what we start from, before the first probe.
+                if estimate != FIRST_ESTIMATE {
+                    self.rtc.bwe().set_bitrate(Bitrate::ZERO, estimate.min(WANTED));
+                }
+                self.encoder.set_bitrate(bitrate_for(estimate))?;
+            }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
                 bail!("the video connection was lost")
             }
@@ -145,11 +193,18 @@ mod tests {
     use crate::host::Host;
     use crate::media::HostTime;
     use std::net::Ipv4Addr;
-    use std::time::Duration;
     use str0m::media::{Direction, MediaKind};
     use tokio::time::timeout;
 
     const HOME: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+    #[test]
+    fn the_picture_leaves_room_on_a_slow_network_and_is_never_more_than_a_fast_one_needs() {
+        assert_eq!(bitrate_for(Bitrate::mbps(3)), 2_400_000);
+        assert_eq!(bitrate_for(Bitrate::mbps(15)), 12_000_000);
+        assert_eq!(bitrate_for(Bitrate::mbps(100)), 12_000_000);
+        assert_eq!(bitrate_for(Bitrate::kbps(40)), 200_000);
+    }
 
     /// A browser, as far as the video is concerned.
     struct Browser {
@@ -197,6 +252,7 @@ mod tests {
             .set_crypto_provider(Arc::new(str0m::crypto::from_feature_flags()))
             .clear_codecs();
         config.codec_config().add_h264(108.into(), Some(109.into()), true, H264_CONSTRAINED_BASELINE);
+        config.extension_map().set(5, Extension::PlayoutDelay);
         let mut rtc = config.build(Instant::now());
         rtc.add_local_candidate(Candidate::host(socket.local_addr().unwrap(), "udp").unwrap());
         let mut sdp = rtc.sdp_api();
@@ -204,6 +260,8 @@ mod tests {
         let (offer, pending) = sdp.apply().unwrap();
         let (answer, mut session) =
             Session::accept(&offer.to_sdp_string(), HOME, Source::TestPattern).await.unwrap();
+        assert!(answer.contains("playout-delay"), "or the browser waits before it shows a frame");
+        assert!(answer.contains("transport-cc"), "or nothing measures the network");
         let answer = str0m::change::SdpAnswer::from_sdp_string(&answer).unwrap();
         rtc.sdp_api().accept_answer(pending, answer).unwrap();
         let mut browser = Browser { rtc, socket };

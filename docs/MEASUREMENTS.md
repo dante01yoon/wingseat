@@ -32,7 +32,53 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 - Time from an app drawing to ScreenCaptureKit delivering the frame.
 - Time from the browser's expected display time to light leaving the panel.
-- Input latency, from a click in the browser to its effect on the Mac.
+- Input latency, from a click in the browser to its effect on the Mac. See [A slow link](#a-slow-link).
+
+The numbers above are from before the bitrate followed the network, and have not been taken again. In headless Chrome on the same Mac, with the real screen and two runs of 15 s each, the median went from 23 and 24 ms to 8 ms, and the p95 from 37 and 39 ms to 15 ms.
+
+## A slow link
+
+**The link is simulated.** `bench/link.mjs` passes all traffic between the page and the host through a queue of its own: 3 Mbit/s and 80 ms in each direction, so 160 ms for a round trip. A packet that would wait more than 250 ms is dropped. Mac Studio (M4 Max), headless Chrome 159, 2026-12-28. Other work kept the Mac busy. "Before" is v0.2.0 with the same test picture.
+
+The picture is the test pattern with 1280x720 of grainy video in it, which takes all the bitrate it gets. The plain pattern needs only 0.18 Mbit/s and would prove nothing. The taps go to a test app, not to the Mac's mouse. "Acted on" is from the tap in the page to the click in that app. "Seen" is until the page shows the first picture taken after that. 100 taps per run, three runs each.
+
+| | Before | Now |
+|---|---|---|
+| **3 Mbit/s, 80 ms** | | |
+| Picture | none within 20 s | 48 to 52 fps, 2.3 Mbit/s |
+| Longest time between two pictures | | **133 to 200 ms** |
+| Age of the picture, p50 / p95 | | 107 to 109 / 130 to 166 ms |
+| Tap acted on, p95 | | **96 to 115 ms** |
+| Tap seen, p50 / p95 | | 202 to 219 / 233 to 300 ms |
+| **No limit, no delay** | | |
+| Picture | 46 to 53 fps, 12 Mbit/s | 58 to 59 fps, 12 Mbit/s |
+| Age of the picture, p50 / p95 | 27 to 29 / 38 to 42 ms | **11 to 12 / 19 to 21 ms** |
+| Tap acted on, p95 | 11 to 39 ms | 13 to 24 ms |
+| Tap seen, p50 / p95 | 42 to 48 / 60 to 88 ms | 25 to 29 / 41 to 52 ms |
+| Host CPU, of one core | 15 to 18 % | 15 % |
+
+**It was never the taps that suffered.** They go up, and the picture comes down. With a queue of 1000 ms, "before" got one picture through and then stood still, and still acted on taps within 108 ms, p95. The human tapped on a picture from long ago.
+
+Other links, one run each:
+
+| Link | Tap acted on, p95 | Between pictures, p95 / longest | Picture |
+|---|---|---|---|
+| 3 Mbit/s, queue of 1000 ms | 93 ms | 33 / 100 ms | 51 fps |
+| 3 Mbit/s, plain test pattern | 93 ms | 33 / 117 ms | 57 fps |
+| 10 Mbit/s, then suddenly 1.5 | 110 ms | 34 ms / **4.2 s** | 44 fps. "Before" had stopped by then |
+| 3 Mbit/s, 2 % of packets lost | 94 ms | 267 ms / **1.4 s** | 13 fps |
+
+**A screen that stands still.** With `--slides`, the picture changes every 2 s and nothing comes in between. Detail is the mean difference between neighbouring pixels in the grain, just before the next change.
+
+| Link | Build | Shown after, p50 / longest | Detail |
+|---|---|---|---|
+| No limit | before | 560 / 1051 ms | 3.4 |
+| No limit | now | **137 / 213 ms** | **20.6** |
+| 3 Mbit/s, 80 ms | now | 323 / 969 ms, blurred at first | 17.3 |
+
+These times include up to 50 ms and more for reading the pixels. The host's CPU went from 0.2 to 1.6 % of a core.
+
+**What this does not show.** TCP bytes are never lost on this link, they only wait. The two directions do not take capacity from each other, as they do on Wi-Fi. Everything ran on one Mac, without a window. No mobile network, Wi-Fi, iPhone or Safari was measured with this build.
 
 ## Reload
 

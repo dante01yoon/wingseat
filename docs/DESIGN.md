@@ -187,6 +187,11 @@ A company's device management may be stricter. We tried one Mac.
 - **The `objc2` bindings** reach ScreenCaptureKit and VideoToolbox directly. The `screencapturekit` crate is safer to call, but it adds a Swift build step.
 - **H.264 Constrained Baseline** is the profile that every WebRTC browser has to support. HEVC needs a second path for negotiation and parameter sets, and at 3.4 Mbit/s there was nothing to gain, so we left it out.
 - **The RTP timestamp is the capture time.** The browser reads it back for every frame and needs no other data to compute latency.
+- **The bitrate follows the network**, up to 12 Mbit/s. str0m estimates what the network carries from when the packets arrive, and spreads the packets out to match. The encoder gets 80 % of the estimate. The rest is for what it overshoots, for repairs and for the WebSocket.
+  - **Probes stay small.** str0m finds out about a faster network with short bursts of up to twice the rate we ask for. When we asked for 50 Mbit/s, those bursts overran a 3 Mbit/s link and the estimate fell to 40 kbit/s. So after the first probe we ask for what the network is known to carry, and a fast one is found by doubling.
+  - **A picture that stands still is sent again**, for about two seconds. ScreenCaptureKit is silent then, so what the encoder left out or blurred to save bits would stay that way.
+  - **A change after a pause gets no more bits than any other frame.** The encoder would otherwise spend what it saved up, on a frame that a slow link needs seconds for.
+  - **The browser is told not to wait**, with the [playout delay](https://webrtc.googlesource.com/src/+/refs/heads/main/docs/native-code/rtp-hdrext/playout-delay/README.md) extension. We had set that value from the start but never offered the extension, so it was not sent.
 - **Control uses the WebSocket**, not a WebRTC data channel. Approvals then keep working when the video fails, and one check covers one connection. Lost packets can delay a mouse event.
 
 ## Rejected
@@ -201,6 +206,6 @@ A company's device management may be stricter. We tried one Mac.
 - The phone page [was tested](MEASUREMENTS.md#the-phone-page-in-the-ios-simulator) in the iOS Simulator and in desktop Chrome pretending to be a phone. Its present controls have not been on a real phone. Dictation and emoji have not run on iOS at all.
 - With the phone on its side and its keyboard open, only a strip of the picture and Stop are left, without the key row. Turn the phone upright for shortcuts.
 - A display that is already off is not turned on for a viewer. We have not tried what the page shows then.
-- The bitrate is a fixed 12 Mbit/s target and does not adapt to a slow network.
+- When the network suddenly gets much slower, the picture [stands still for some seconds](MEASUREMENTS.md#a-slow-link) before it goes on. Where 2 % of the packets get lost, it stutters. The size and the frame rate do not adapt, only the bitrate.
 - Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
 - Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.
