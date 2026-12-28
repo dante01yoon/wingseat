@@ -123,6 +123,7 @@ The first request is on your phone.
 | **Touch** | Tap things directly instead |
 | **Type** | Opens the keyboard |
 | **⌘** | Waits for the next key, and offers copy and paste |
+| The list at the top | Another display, if the Mac has more than one |
 
 ## How it works
 
@@ -180,9 +181,9 @@ If another device connects first, what waited for yours is denied. A reload work
 | What we checked | Result |
 |---|---|
 | Random sessions against the gate in CI | 5,000 sessions, 0 actions let through that were not allowed ([method](docs/MEASUREMENTS.md#random-sessions)) |
-| Deliberate bugs put into the gate and viewer checks | 59 of 59 noticed by a test |
+| Deliberate bugs put into the gate and viewer checks | 63 of 63 noticed by a test |
 | Real Claude Code and Codex: allow, deny, stop, crash, tricks | 16 of 16 scenarios pass |
-| The phone page in Safari in the iOS Simulator | 24 of 24 scenarios pass |
+| The phone page in Safari in the iOS Simulator | 25 of 25 scenarios pass |
 | Pressing **Take control** until the agent is held, from another Mac over Tailscale | 46 to 57 ms, p95 |
 | Screen to screen on a LAN, test pattern in Chrome | 85 to 87 ms, median |
 
@@ -283,15 +284,16 @@ node bench/ios.mjs               # the same and more in Safari in the iOS Simula
 node bench/away.mjs              # a phone that loses its connection while a request waits; --too-long takes two minutes
 node bench/away-remote.mjs       # the same over Tailscale, with a frozen browser on another Mac
 node bench/reload.mjs            # what a reload does; --view on another device
-node bench/mutants.mjs           # breaks the gate and the viewer checks in 59 ways; a test must notice each
+node bench/mutants.mjs           # breaks the gate and the viewer checks in 63 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/local.mjs             # how fast someone at the Mac pauses the agent, only when the Mac has been idle; --by-hand while you use it
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
 node bench/link.mjs              # taps and picture over a slow link that it simulates; the file says which build it needs
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
+node bench/displays.mjs          # clicks on displays that it makes up. Takes the whole Mac, so CI runs it
 ```
 
-No test needs a permission except `latency.mjs --screen`, `input.mjs`, `local.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
+No test needs a permission except `latency.mjs --screen`, `input.mjs`, `local.mjs`, `displays.mjs` and `ios.mjs`. `ios.mjs` also needs Xcode with an iOS runtime.
 
 </details>
 

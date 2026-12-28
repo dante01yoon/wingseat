@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { centre, Clock, cover, fit, follow, gain, heading, heldNote, keepInView, nearestPoint, Patience, percentile, project, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
+import { centre, Clock, cover, displayNames, fit, follow, gain, heading, heldNote, isUnchanged, keepInView, nearestPoint, Patience, percentile, project, replacedNote, reveal, screenPoint, WHOLE } from "./pure.js";
 
 test("hidden and reordering characters become marks that text cannot imitate", () => {
   assert.deepEqual(reveal("rm a\u202egnp.txt"), [{ text: "rm a" }, { hidden: "U+202E" }, { text: "gnp.txt" }]);
@@ -105,4 +105,20 @@ test("what waited while the phone was away is counted", () => {
     [[], [fresh], [held, fresh], [held, held]].map(heldNote),
     [null, null, "1 request waited while you were away.", "2 requests waited while you were away."],
   );
+});
+
+test("displays are named in order, with what tells them apart", () => {
+  const displays = [
+    { id: 5, is_built_in: true, width: 1512, height: 982 },
+    { id: 9, is_built_in: false, width: 1920, height: 1080 },
+  ];
+  assert.deepEqual(displayNames(displays), ["1: main, built-in, 1512 × 982", "2: 1920 × 1080"]);
+});
+
+test("a picture ends with its display, or with the display's size", () => {
+  const display = { id: 9, width: 1920, height: 1080 };
+  assert.ok(isUnchanged(display, [{ id: 5, width: 1512, height: 982 }, { ...display }]));
+  assert.ok(!isUnchanged(display, [{ id: 5, width: 1920, height: 1080 }]));
+  assert.ok(!isUnchanged(display, [{ ...display, width: 1080, height: 1920 }]));
+  assert.ok(!isUnchanged(display, []));
 });

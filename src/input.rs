@@ -2,17 +2,18 @@
 
 use std::collections::BTreeSet;
 
-use objc2_core_foundation::{CFRetained, CGPoint, CGRect};
+use objc2_core_foundation::{CFRetained, CGPoint};
 use objc2_core_graphics::*;
 use serde::Deserialize;
 
 use crate::keys;
-use crate::media::main_display_bounds;
+use crate::media::Display;
 
 /// Where input goes. The tests use a recorder, so they never touch the real mouse.
 pub trait InputSink: Send {
-    /// Long text is dropped from the keystroke on at which `is_allowed` says no.
-    fn send(&mut self, event: InputEvent, is_allowed: &dyn Fn() -> bool);
+    /// `on` is the display that a position is on. Without one, an event that needs it does nothing. Long
+    /// text is dropped from the keystroke on at which `is_allowed` says no.
+    fn send(&mut self, event: InputEvent, on: Option<Display>, is_allowed: &dyn Fn() -> bool);
     /// Lets go of everything still held down, so a dropped connection cannot leave a key stuck.
     fn release_all(&mut self);
 }
@@ -47,6 +48,15 @@ pub enum InputEvent {
     },
 }
 
+impl InputEvent {
+    pub(crate) fn at(&self) -> Option<ScreenPoint> {
+        match self {
+            Self::Move { at } | Self::Button { at, .. } | Self::Scroll { at, .. } => Some(*at),
+            Self::Key { .. } | Self::Text { .. } => None,
+        }
+    }
+}
+
 /// A position on the captured display, as a fraction of its width and height.
 ///
 /// Fractions need no knowledge of pixels, points or the size of the video, so Retina displays,
@@ -73,11 +83,11 @@ impl TryFrom<(f64, f64)> for ScreenPoint {
 
 impl ScreenPoint {
     /// To global points. The far edge belongs to the last point of this display, not to the next.
-    fn on(self, display: CGRect) -> CGPoint {
+    fn on(self, display: Display) -> CGPoint {
         let along = |origin: f64, length: f64, fraction: f64| origin + (fraction * length).min(length - 1.0);
         CGPoint::new(
-            along(display.origin.x, display.size.width, self.x),
-            along(display.origin.y, display.size.height, self.y),
+            along(display.origin.0, display.width, self.x),
+            along(display.origin.1, display.height, self.y),
         )
     }
 }
@@ -134,7 +144,6 @@ const TEXT_PER_EVENT: usize = 20;
 /// Turns viewer input into Quartz events. Posting them needs the Accessibility permission.
 pub struct Injector {
     post: Box<dyn FnMut(&CGEvent) + Send>,
-    display: fn() -> CGRect,
     buttons: BTreeSet<Button>,
     keys: BTreeSet<u16>,
     at: CGPoint,
@@ -145,35 +154,24 @@ pub struct Injector {
 impl Injector {
     /// Posts to the whole session, as if from the Mac's own mouse and keyboard.
     pub fn system() -> Self {
-        Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)), main_display_bounds)
+        Self::new(|event| CGEvent::post(CGEventTapLocation::HIDEventTap, Some(event)))
     }
 
     /// The same, one step later, where [`uses_of_this_mac`] does not count it.
     pub fn uncounted() -> Self {
-        Self::new(
-            |event| CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event)),
-            main_display_bounds,
-        )
+        Self::new(|event| CGEvent::post(CGEventTapLocation::SessionEventTap, Some(event)))
     }
 
-    /// Posts to one process only, as if its screen were the test pattern's. For `bench/ios.mjs`, so
-    /// that a test does not take the mouse from whoever works on this Mac. Not in a release build.
+    /// Posts to one process only. For `bench/ios.mjs`, so that a test does not take the mouse from
+    /// whoever works on this Mac. Not in a release build.
     #[cfg(debug_assertions)]
     pub fn only_to(process: i32) -> Self {
-        let screen = || CGRect::new(CGPoint::ZERO, objc2_core_foundation::CGSize::new(1920.0, 1080.0));
-        Self::new(move |event| CGEvent::post_to_pid(process, Some(event)), screen)
+        Self::new(move |event| CGEvent::post_to_pid(process, Some(event)))
     }
 
-    pub(crate) fn new(post: impl FnMut(&CGEvent) + Send + 'static, display: fn() -> CGRect) -> Self {
+    pub(crate) fn new(post: impl FnMut(&CGEvent) + Send + 'static) -> Self {
         let at = CGPoint::ZERO;
-        Self {
-            post: Box::new(post),
-            display,
-            buttons: BTreeSet::new(),
-            keys: BTreeSet::new(),
-            at,
-            cursor: at,
-        }
+        Self { post: Box::new(post), buttons: BTreeSet::new(), keys: BTreeSet::new(), at, cursor: at }
     }
 
     pub fn is_permitted() -> bool {
@@ -268,10 +266,10 @@ impl Injector {
 }
 
 impl InputSink for Injector {
-    fn send(&mut self, event: InputEvent, is_allowed: &dyn Fn() -> bool) {
-        if let InputEvent::Move { at } | InputEvent::Button { at, .. } | InputEvent::Scroll { at, .. } = event
-        {
-            self.at = at.on((self.display)());
+    fn send(&mut self, event: InputEvent, on: Option<Display>, is_allowed: &dyn Fn() -> bool) {
+        if let Some(at) = event.at() {
+            let Some(display) = on else { return };
+            self.at = at.on(display);
         }
         match event {
             InputEvent::Move { .. } => self.moved(),
@@ -307,10 +305,13 @@ impl InputSink for Injector {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use objc2_core_foundation::CGSize;
 
-    fn display(x: f64, y: f64, width: f64, height: f64) -> CGRect {
-        CGRect::new(CGPoint::new(x, y), CGSize::new(width, height))
+    fn display(x: f64, y: f64, width: f64, height: f64) -> Display {
+        Display { id: 1, is_built_in: false, width, height, origin: (x, y) }
+    }
+
+    fn macbook() -> Option<Display> {
+        Some(display(0.0, 0.0, 1512.0, 982.0))
     }
 
     fn at(x: f64, y: f64) -> ScreenPoint {
@@ -329,6 +330,9 @@ mod tests {
         let second = display(-1920.0, 100.0, 1920.0, 1080.0);
         assert_eq!(at(0.0, 0.0).on(second), CGPoint::new(-1920.0, 100.0));
         assert_eq!(at(1.0, 1.0).on(second), CGPoint::new(-1.0, 1179.0));
+        let above = display(200.0, -1440.0, 2560.0, 1440.0);
+        assert_eq!(at(0.0, 0.0).on(above), CGPoint::new(200.0, -1440.0));
+        assert_eq!(at(1.0, 1.0).on(above), CGPoint::new(2759.0, -1.0));
     }
 
     /// The events a script of viewer messages produces. Nothing is posted.
@@ -360,9 +364,9 @@ mod tests {
             };
             tx.send(format!("{} {detail}", CGEvent::r#type(event).0)).unwrap();
         };
-        let mut injector = Injector::new(record, || display(0.0, 0.0, 1512.0, 982.0));
+        let mut injector = Injector::new(record);
         for message in script {
-            injector.send(serde_json::from_str(message).unwrap(), &|| true);
+            injector.send(serde_json::from_str(message).unwrap(), macbook(), &|| true);
         }
         injector.release_all();
         drop(injector);
@@ -419,11 +423,10 @@ mod tests {
         let text = format!("{}\nb\nc", "a".repeat(30));
         for allowed in 0..8usize {
             let (tx, posted) = std::sync::mpsc::channel();
-            let mut injector =
-                Injector::new(move |_| tx.send(()).unwrap(), || display(0.0, 0.0, 1512.0, 982.0));
+            let mut injector = Injector::new(move |_| tx.send(()).unwrap());
             let left = std::cell::Cell::new(allowed);
             let is_allowed = || left.replace(left.get().saturating_sub(1)) > 0;
-            injector.send(InputEvent::Text { text: text.clone() }, &is_allowed);
+            injector.send(InputEvent::Text { text: text.clone() }, None, &is_allowed);
             assert_eq!(posted.try_iter().count(), 2 * allowed.min(6));
         }
     }
@@ -440,12 +443,12 @@ mod tests {
             count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             CGEvent::post_to_pid(this, Some(event));
         };
-        let mut injector = Injector::new(to_this, || display(0.0, 0.0, 1512.0, 982.0));
+        let mut injector = Injector::new(to_this);
         // In JSON a line break takes two bytes, so three bytes of a message make four events.
         for (name, text) in [("one line", "x".repeat(65_000)), ("short lines", "x\n".repeat(21_800))] {
             posts.store(0, std::sync::atomic::Ordering::Relaxed);
             let start = std::time::Instant::now();
-            injector.send(InputEvent::Text { text }, &|| true);
+            injector.send(InputEvent::Text { text }, None, &|| true);
             println!("{name}: {posts:?} events in {:?}", start.elapsed());
         }
     }

@@ -42,7 +42,8 @@ export function forwardInput(video, isDriving, send) {
   onVideo("mousemove", (_, at) => send({ kind: "move", at }));
   onVideo("mousedown", (event, at) => button(event, at, true));
   addEventListener("mouseup", (event) => {
-    if (buttons.has(BUTTONS[event.button])) button(event, locate(nearestPoint, event), false);
+    // Between two pictures there is no place.
+    if (buttons.has(BUTTONS[event.button])) button(event, video.videoWidth ? locate(nearestPoint, event) : last, false);
   });
   onVideo("contextmenu", () => {});
   onVideo("wheel", ({ deltaX, deltaY, deltaMode }, at) => {
@@ -67,7 +68,7 @@ export function forwardInput(video, isDriving, send) {
 
   const onKey = (down) => (event) => {
     // Keys typed on a focused button belong to that button. web/touch.js reads the text field.
-    const isOurs = down ? !event.target.closest?.("button, textarea, dialog") : held.has(event.code);
+    const isOurs = down ? !event.target.closest?.("button, select, textarea, dialog") : held.has(event.code);
     if (!isDriving() || !event.code || !isOurs) return;
     event.preventDefault();
     key(event.code, down);

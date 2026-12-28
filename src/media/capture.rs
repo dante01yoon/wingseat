@@ -1,4 +1,4 @@
-//! ScreenCaptureKit capture of the main display, or of one window for the demo.
+//! ScreenCaptureKit capture of a display, or of one window for the demo.
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
@@ -9,24 +9,26 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, define_class, msg_send};
-use objc2_core_foundation::CGRect;
-use objc2_core_graphics::{CGDisplayBounds, CGMainDisplayID};
+use objc2_core_graphics::CGMainDisplayID;
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
 use objc2_foundation::{NSArray, NSError};
 use objc2_screen_capture_kit::*;
 
-use super::HostTime;
 use super::encoder::Encoder;
+use super::{DisplayId, HostTime};
 use crate::awake::Awake;
 
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// H.264 tops out near 4096x2304, so 5K and 6K displays are scaled down.
 const MAX_LONG_EDGE: f64 = 3840.0;
 
-/// The main display in global points, the space mouse events use.
-pub fn main_display_bounds() -> CGRect {
-    CGDisplayBounds(CGMainDisplayID())
+pub enum Subject {
+    /// `None` is the main one.
+    Display(Option<DisplayId>),
+    /// Only the window of this process.
+    #[cfg(debug_assertions)]
+    WindowOf(i32),
 }
 
 pub struct Capture {
@@ -40,16 +42,16 @@ pub struct Capture {
 unsafe impl Send for Capture {}
 
 impl Capture {
-    /// Of the main display, or only of the window of the process `window_of`.
-    pub fn start(encoder: Arc<Encoder>, window_of: Option<i32>) -> Result<Self> {
-        let filter = filter(window_of)?;
+    pub fn start(encoder: Arc<Encoder>, subject: Subject) -> Result<Self> {
+        let shows_cursor = matches!(subject, Subject::Display(_));
+        let filter = filter(subject)?;
         let queue = DispatchQueue::new("wingseat.capture", None);
         let output = FrameOutput::new(encoder);
         let stream = unsafe {
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
-                &configuration(&filter, window_of.is_none()),
+                &configuration(&filter, shows_cursor),
                 Some(ProtocolObject::from_ref(&*output)),
             );
             stream
@@ -80,12 +82,13 @@ impl Drop for Capture {
     }
 }
 
-fn filter(window_of: Option<i32>) -> Result<Retained<SCContentFilter>> {
+fn filter(subject: Subject) -> Result<Retained<SCContentFilter>> {
     let (tx, rx) = mpsc::channel();
     let reply = RcBlock::new(move |content: *mut SCShareableContent, error: *mut NSError| {
-        let filter = unsafe { content.as_ref() }.and_then(|content| match window_of {
-            None => main_display(content),
-            Some(process) => window(content, process),
+        let filter = unsafe { content.as_ref() }.and_then(|content| match subject {
+            Subject::Display(id) => display(content, id.unwrap_or_else(CGMainDisplayID)),
+            #[cfg(debug_assertions)]
+            Subject::WindowOf(process) => window(content, process),
         });
         let error = unsafe { error.as_ref() }.map(|e| e.localizedDescription().to_string());
         let _ = tx.send(SendFilter(filter.ok_or(error)));
@@ -98,15 +101,15 @@ fn filter(window_of: Option<i32>) -> Result<Retained<SCContentFilter>> {
     })
 }
 
-fn main_display(content: &SCShareableContent) -> Option<Retained<SCContentFilter>> {
-    let main = CGMainDisplayID();
-    let display = unsafe { content.displays() }.iter().find(|d| unsafe { d.displayID() } == main)?;
+fn display(content: &SCShareableContent, id: DisplayId) -> Option<Retained<SCContentFilter>> {
+    let display = unsafe { content.displays() }.iter().find(|d| unsafe { d.displayID() } == id)?;
     Some(unsafe {
         SCContentFilter::initWithDisplay_excludingWindows(SCContentFilter::alloc(), &display, &NSArray::new())
     })
 }
 
 /// Nothing but this window gets into the picture, wherever it is.
+#[cfg(debug_assertions)]
 fn window(content: &SCShareableContent, process: i32) -> Option<Retained<SCContentFilter>> {
     let is_its = |w: &SCWindow| {
         unsafe { w.owningApplication() }.is_some_and(|app| unsafe { app.processID() } == process)
@@ -203,7 +206,8 @@ mod tests {
     fn the_display_stays_on_exactly_while_the_screen_is_captured() {
         let (frames, _received) = tokio::sync::mpsc::channel(1);
         assert!(keeps_the_display_on(false));
-        let capture = Capture::start(Arc::new(Encoder::new(frames, 12_000_000)), None).unwrap();
+        let capture =
+            Capture::start(Arc::new(Encoder::new(frames, 12_000_000)), Subject::Display(None)).unwrap();
         assert!(keeps_the_display_on(true));
         drop(capture);
         assert!(keeps_the_display_on(false));

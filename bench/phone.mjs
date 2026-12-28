@@ -8,9 +8,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -29,7 +30,13 @@ const SIDEWAYS = { width: 750, height: 292 };
 const SIDEWAYS_TYPING = { width: 750, height: 75 };
 
 const socket = join(tmpdir(), `wingseat-phone-${process.pid}`, "agent.sock");
-const host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern"], {
+mkdirSync(dirname(socket), { mode: 0o700 });
+/** What is plugged in: a number, and where it is in points. */
+const displays = join(dirname(socket), "displays");
+const plug = (...lines) => writeFileSync(displays, lines.join("\n"));
+const [MAIN, LEFT] = ["1 0 0 1920 1080", "2 -1512 -200 1512 982"];
+plug(MAIN);
+const host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--pattern-displays", displays], {
   stdio: ["ignore", "pipe", "inherit"],
 });
 const [line] = await once(createInterface({ input: host.stdout }), "line");
@@ -58,7 +65,10 @@ try {
     const { send } = WebSocket.prototype;
     WebSocket.prototype.send = function (text) {
       const message = JSON.parse(text);
-      message.type === "input" ? window.sent.push(message.event) : send.call(this, text);
+      if (message.type === "offer") window.offered = message;
+      if (message.type !== "input") return send.call(this, text);
+      window.meantFor = message.picture;
+      window.sent.push(message.event);
     };
     const { parse } = JSON;
     JSON.parse = (...input) => {
@@ -86,10 +96,11 @@ try {
   /** Every button in view is large enough for a finger, on the page, and on no other one. */
   const checkButtons = async (where) => {
     const { boxes, page: size } = await page.evaluate(() => ({
-      page: { width: innerWidth, height: innerHeight },
-      boxes: [...document.querySelectorAll("header button, #bar button, article button")].filter((b) => b.checkVisibility()).map((b) => {
+      // Not innerWidth: that grows with what sticks out.
+      page: { width: document.documentElement.clientWidth },
+      boxes: [...document.querySelectorAll("header :is(button, select), #bar button, article button")].filter((b) => b.checkVisibility()).map((b) => {
         const { x, y, width, height } = b.getBoundingClientRect();
-        return { name: b.textContent, x, y, width, height, isInStrip: Boolean(b.closest("#keys")) };
+        return { name: b.id === "displays" ? "the choice of the display" : b.textContent, x, y, width, height, isInStrip: Boolean(b.closest("#keys")) };
       }),
     }));
     assert.ok(boxes.length, where);
@@ -406,6 +417,106 @@ try {
   assert.deepEqual(await sent(), [], "it does not glide on in another mode");
   await page.tap("#direct");
   console.log("ok  a gesture ends with a change of mode, the focus and the capture");
+
+  // Another display is plugged in, chosen, and unplugged.
+  const picker = () => page.$eval("#displays", (select) => ({ isShown: select.checkVisibility(), value: select.value, names: [...select.options].map((option) => option.textContent) }));
+  const isLive = () => page.waitForFunction(() => /^\d+ ms$/.test(document.getElementById("latency").textContent), { timeout: 15_000 });
+  const meantFor = () => page.evaluate(() => window.meantFor);
+  await checkButtons("one display");
+  assert.equal((await picker()).isShown, false, "there is nothing to choose with one display");
+  plug(MAIN, LEFT);
+  await page.waitForSelector("#displays:not([hidden])");
+  assert.deepEqual(await picker(), { isShown: true, value: "1", names: ["1: main, 1920 × 1080", "2: 1512 × 982"] });
+  await checkButtons("two displays");
+  await shot(page, "displays");
+  assert.ok(await page.$("::-p-aria([name='Display to watch'][role='combobox'])"), "a screen reader finds it");
+  await touch([[[0, 0]]]);
+  const first = await meantFor();
+  await sleep(500);
+  await sent();
+  // While something is dragged.
+  await touch([[[0, 0]]]);
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", ...point(100) });
+  for (const x of [110, 120]) await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", ...point(x) });
+  await sent();
+  await page.select("#displays", "2");
+  assert.deepEqual([summary(await sent()), await meantFor()], [["button left false 1"], first], "the drag ends on the old display");
+  assert.equal(await page.evaluate(() => document.activeElement.id === "displays"), false, "the next keys go to the Mac");
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", ...point(130) });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  assert.deepEqual(await sent(), []);
+  await isLive();
+  await touch([[[0, 0]]]);
+  assert.deepEqual([await meantFor(), await page.evaluate(() => window.offered.display)], [first + 1, 2]);
+  await sleep(500);
+  // A real mouse lets go while there is no picture. A place that is not one would end the connection.
+  await sent();
+  const { x: overX, y: overY } = await page.evaluate(() => {
+    const { x, y, width, height } = document.getElementById("stage").getBoundingClientRect();
+    return { x: x + width / 2, y: y + height / 2 };
+  });
+  await page.mouse.move(overX, overY);
+  await page.mouse.down();
+  await page.evaluate(() => {
+    const [select, video] = ["displays", "screen"].map((id) => document.getElementById(id));
+    video.addEventListener("emptied", () => {
+      window.sizeAtRelease = video.videoWidth;
+      dispatchEvent(new MouseEvent("mouseup", { button: 0, clientX: 100, clientY: 100 }));
+    }, { once: true });
+    select.value = "1";
+    select.dispatchEvent(new Event("change"));
+  });
+  await isLive();
+  assert.equal(await page.evaluate(() => window.sizeAtRelease), 0);
+  await page.mouse.up();
+  const places = (await sent()).filter(({ kind }) => kind === "button");
+  assert.deepEqual(summary(places), click("left", 1));
+  assert.ok(places.every(({ at }) => at.every(Number.isFinite)), JSON.stringify(places));
+  // A list that was closed without a choice does not keep the keys.
+  await page.focus("#displays");
+  await page.mouse.click(overX, overY);
+  assert.notEqual(await page.evaluate(() => document.activeElement.id), "displays");
+  // The reason why there is no picture may be long.
+  await page.evaluate(() => {
+    document.body.classList.add("lost", "failed");
+    document.getElementById("latency").textContent = "No live picture: cannot capture the screen: it was not found. Allow it under System Settings > Privacy & Security > Screen Recording";
+  });
+  await checkButtons("a long reason");
+  await shot(page, "displays-failed");
+  await page.evaluate(() => document.body.classList.remove("failed"));
+  await checkButtons("a long reason that does not last");
+  await shot(page, "displays-lost");
+  await page.evaluate(() => document.body.classList.remove("lost"));
+  await isLive();
+  // By keyboard. What it types there is not for the Mac.
+  await sent();
+  await page.focus("#displays");
+  await page.keyboard.press("Digit1");
+  assert.deepEqual(await sent(), []);
+  await page.evaluate(() => document.activeElement.blur());
+  if ((await picker()).value !== "2") await page.select("#displays", "2");
+  await isLive();
+  await resize(SIDEWAYS.width, SIDEWAYS.height);
+  await checkButtons("two displays, sideways");
+  assert.ok((await picker()).isShown);
+  assert.ok((await share(PHONE)) > 0.45, "the picture stays large");
+  await shot(page, "displays-sideways");
+  await resize(UPRIGHT.width, UPRIGHT.height);
+  // Unplugged, while a request waits.
+  await page.tap("#turn");
+  reply = ask("rm unplugged");
+  await page.waitForSelector("article");
+  plug(MAIN);
+  await page.waitForSelector("#displays[hidden]");
+  await page.tap(".deny");
+  assert.equal(await reply, "deny");
+  await isLive();
+  assert.equal((await picker()).value, "1", "the main one is back");
+  await page.tap("#turn");
+  await page.waitForSelector("body.driving");
+  await sleep(300);
+  await sent();
+  console.log("ok  choosing a display, by touch and by keyboard, and losing it");
 
   // Typing. The phone's keyboard takes the lower half.
   await page.tap("#keyboard");

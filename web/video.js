@@ -13,8 +13,9 @@ export class ScreenVideo {
   /**
    * @param {HTMLVideoElement} element
    * @param {(isLive: boolean) => void} onLiveChange a frozen picture looks just like a still screen
+   * @param {() => void} onFirstFrame from here on this is what is on the page, and no picture before it
    */
-  constructor(element, onLiveChange) {
+  constructor(element, onLiveChange, onFirstFrame) {
     this.#element = element;
     this.#peer.onconnectionstatechange = () => {
       const state = this.#peer.connectionState;
@@ -26,8 +27,10 @@ export class ScreenVideo {
     receiver.jitterBufferTarget = 0;
     this.#peer.ontrack = ({ track }) => {
       element.srcObject = new MediaStream([track]);
+      // Not earlier, or the last frame of another picture could count as ours.
+      element.addEventListener("loadeddata", () => this.#closed || onFirstFrame(), { once: true });
+      element.requestVideoFrameCallback(this.#onFrame);
     };
-    element.requestVideoFrameCallback(this.#onFrame);
   }
 
   async offer() {

@@ -28,7 +28,7 @@ jobs:
       - run: node --test scripts/install.test.mjs scripts/next-version.test.mjs
       - name: The options for the benches are not in a release
         run: |
-          for option in --busy-pattern --control-only --window-only; do
+          for option in --busy-pattern --control-only --pattern-displays --window-only; do
             said=$(target/release/wingseat host $option 1 2>&1) && exit 1
             grep "unknown option $option" <<<"$said"
           done
@@ -44,6 +44,23 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo fetch --locked
       - run: node bench/mutants.mjs
+  # Real captures and clicks on displays that are made up. Nobody uses this Mac, so its mouse is free.
+  displays:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo build --locked
+      - run: npm --prefix bench ci
+      - run: node bench/displays.mjs --take-this-mac --shots .
+      # The runner's own screen, with nobody's work on it.
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: displays, path: displays-*.png }
   dependencies:
     runs-on: ubuntu-latest
     timeout-minutes: 10

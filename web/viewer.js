@@ -1,7 +1,7 @@
 import { Card, show } from "./cards.js";
 import { Connection } from "./connection.js";
 import { forwardInput } from "./input.js";
-import { heldNote, percentile, reloadNote, replacedNote } from "./pure.js";
+import { displayNames, heldNote, isUnchanged, percentile, reloadNote, replacedNote } from "./pure.js";
 import { forwardTouch } from "./touch.js";
 import { Modifiers, Typing } from "./typing.js";
 import { ScreenVideo } from "./video.js";
@@ -12,10 +12,11 @@ const LATENCY_WINDOW = 120;
 const STOP_AGAIN_MS = 400;
 const STOP_FORGET_MS = 5000;
 const HINT_MS = 6000;
+const RETRY_MS = 2000;
 
 const $ = (id) => document.getElementById(id);
-const [state, latency, turn, stop, session, screen, asks, details, direct, hint, again] =
-  ["state", "latency", "turn", "stop", "session", "screen", "asks", "details", "direct", "hint", "again"].map($);
+const [state, latency, turn, stop, session, screen, asks, details, direct, hint, again, chooser] =
+  ["state", "latency", "turn", "stop", "session", "screen", "asks", "details", "direct", "hint", "again", "displays"].map($);
 
 let status = null;
 let device = null;
@@ -24,6 +25,20 @@ let isOver = false;
 let video = null;
 /** Why there is no live picture, if there is none. @type {string | null} */
 let pictureLost = null;
+/** How old the last frames were when they were shown, in ms. */
+const ages = [];
+/** Counts the pictures we asked for. */
+let latest = 0;
+/** The one whose frames are on the page. What is sent to the Mac was meant for this one. */
+let shown = null;
+/** What the latest picture is of, once the host has said so. */
+let watched = null;
+/** The host could not start it, or it ended. */
+let hasFailed = false;
+/** macOS may need a moment before it can capture a display that has just changed. */
+let mayRetry = false;
+/** The id of the display to ask for. The host shows the main one if it is not there. */
+let wanted = null;
 /** @type {Map<number, Card>} */
 const cards = new Map();
 
@@ -36,12 +51,7 @@ addEventListener("hashchange", () => location.reload());
 const isDriving = () => status?.has_control ?? false;
 
 const connection = new Connection(token, {
-  async open() {
-    video = new ScreenVideo(screen, (isLive) => showPictureLost(isLive ? null : "connection interrupted"));
-    // A quick burst finds a fast round trip for the clock.
-    for (let i = 0; i < 10; i++) setTimeout(connection.ping, i * 50);
-    connection.send("offer", { sdp: await video.offer() });
-  },
+  open: watch,
   message: (message) => handlers[message.type](message),
   lost(isBusy) {
     clear();
@@ -52,12 +62,54 @@ const connection = new Connection(token, {
     end(why === "replaced" ? replacedNote(connection.wayBack) : "Not connected, so nothing gets approved. Open the newest link printed on the Mac. A page comes back after a reload only if it was opened on another device over Tailscale."),
 });
 
+/** Asks for a picture of the wanted display. A new connection, so no frame of the old one can come late. */
+async function watch() {
+  video?.close();
+  const picture = ++latest;
+  watched = null;
+  hasFailed = false;
+  document.body.classList.remove("failed");
+  ages.length = 0;
+  const next = new ScreenVideo(
+    screen,
+    (isLive) => showPictureLost(isLive ? null : "connection interrupted"),
+    () => (shown = picture),
+  );
+  video = next;
+  // A quick burst finds a fast round trip for the clock.
+  for (let i = 0; i < 10; i++) setTimeout(connection.ping, i * 50);
+  const sdp = await next.offer();
+  if (video === next) connection.send("offer", { sdp, picture, display: wanted });
+}
+
+/** While another picture is on its way. */
+function change() {
+  // A drag ends where it was. The host lets go of the rest.
+  hand.stop();
+  modifiers.clear();
+  showPictureLost("changing the display");
+  mayRetry = true;
+  watch();
+}
+
 const handlers = {
   welcome: (message) => (device = message.device),
   status: render,
-  answer: ({ sdp }) => video.accept(sdp),
+  answer({ sdp, picture, display }) {
+    if (picture !== latest) return;
+    video.accept(sdp);
+    watched = display;
+    if (display) chooser.value = wanted = display.id;
+  },
   pong: (message) => video.syncClock(message),
-  video_failed: ({ reason }) => showPictureLost(reason),
+  video_failed({ reason, picture }) {
+    if (picture !== latest) return;
+    hasFailed = true;
+    document.body.classList.add("failed");
+    showPictureLost(reason);
+    if (mayRetry) setTimeout(() => status && picture === latest && watch(), RETRY_MS);
+    mayRetry = false;
+  },
   session: showSession,
   stopping: () => (state.textContent = "Stopping the agent…"),
   stopped({ clean }) {
@@ -83,7 +135,7 @@ function clear() {
   cards.clear();
   asks.replaceChildren();
   details.close();
-  turn.hidden = again.hidden = stop.hidden = session.hidden = true;
+  turn.hidden = again.hidden = stop.hidden = session.hidden = chooser.hidden = true;
   document.body.classList.remove("human");
   showDriving();
   forgetStop();
@@ -112,9 +164,33 @@ function render(next) {
   // After an interruption the agent is still paused, but the mouse is not ours any more.
   again.hidden = !isHuman || !status.can_control || isDriving();
   turn.hidden = stop.hidden = session.hidden = false;
+  renderDisplays();
   renderAsks(isHuman);
   if (details.open) connection.send("session");
 }
+
+let names = "";
+function renderDisplays() {
+  const { displays } = status;
+  chooser.hidden = displays.length < 2;
+  document.body.classList.toggle("displays", !chooser.hidden);
+  const next = displayNames(displays);
+  // A list that is open on the phone would close.
+  const isNew = names !== (names = JSON.stringify(displays));
+  if (isNew) {
+    chooser.replaceChildren(...displays.map(({ id }, i) => new Option(next[i], id)));
+    chooser.value = wanted;
+  }
+  if (displays.length && ((watched && !isUnchanged(watched, displays)) || (isNew && hasFailed))) change();
+}
+chooser.onchange = () => {
+  wanted = Number(chooser.value);
+  change();
+  // Or the next keys would choose a display instead of reaching the Mac.
+  if (isDriving()) chooser.blur();
+};
+// The same if it was closed without a choice.
+$("stage").addEventListener("pointerdown", () => chooser.blur());
 
 /** Cards are kept across updates so that focus, scroll position and a first tap survive. */
 function renderAsks(isHuman) {
@@ -213,7 +289,7 @@ session.onclick = () => {
 };
 details.onclose = () => $("bar").prepend(stop);
 
-const sendInput = (event) => connection.send("input", { event });
+const sendInput = (event) => connection.send("input", { event, picture: shown });
 forwardInput(screen, isDriving, sendInput);
 
 const view = new View($("stage"), screen, $("pointer"));
@@ -283,7 +359,6 @@ visualViewport?.addEventListener("resize", () => {
   scrollTo(0, 0);
 });
 
-const ages = [];
 screen.addEventListener("frameshown", ({ detail }) => {
   ages.push(detail.ageMs);
   if (ages.length > LATENCY_WINDOW) ages.shift();

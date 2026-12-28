@@ -18,12 +18,14 @@ use crate::awake::Awake;
 use crate::gate::{AskId, Gate, Question, Status, ToolCall, Verdict};
 use crate::input::{InputEvent, InputSink};
 use crate::log::Log;
-use crate::media::Source;
+use crate::media::{Display, Source};
 use crate::{agent, viewer};
 
 const EXPIRY_TICK: Duration = Duration::from_millis(250);
 /// How often we look whether someone uses the Mac itself.
 const LOOK_TICK: Duration = Duration::from_millis(20);
+/// How often we look whether a display came, went or changed.
+const DISPLAYS_TICK: Duration = Duration::from_secs(1);
 /// Longer than a launcher takes to insist.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(6);
 /// Lets the last messages reach the viewer and the launcher before the process exits.
@@ -76,6 +78,16 @@ struct Reins {
     latest: ViewerId,
     /// Who took the turn last. A viewer that comes back finds the pause, but has to take control again.
     driver: Driver,
+    /// What the viewer's clicks are meant for.
+    picture: Option<Picture>,
+}
+
+/// One picture of the screen, from the viewer's request for it to the next one.
+#[derive(Clone, Copy)]
+pub(crate) struct Picture {
+    /// The page counts them. Input for an earlier one must not land on this one.
+    pub(crate) number: u32,
+    pub(crate) display: Option<Display>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -135,13 +147,29 @@ impl Viewing<'_> {
     }
 
     /// Input needs both grants: control at the Mac, and the turn taken over this connection. Anything
-    /// else is dropped, because a few events can still be in flight right after handing back.
-    pub(crate) fn input(&mut self, event: InputEvent) {
-        if self.reins.has_control(self.viewer)
-            && let Some(control) = &mut self.reins.control
-        {
-            control.send(event, &|| self.host.is_present(self.viewer));
+    /// else is dropped, because a few events can still be in flight right after handing back. The same goes
+    /// for a position on any other picture than the present one, or on a display that has changed since.
+    pub(crate) fn input(&mut self, event: InputEvent, picture: Option<u32>) {
+        if !self.reins.has_control(self.viewer) {
+            return;
         }
+        let shown = self.reins.picture.filter(|shown| picture == Some(shown.number));
+        let on =
+            shown.filter(|_| event.at().is_some()).and_then(|shown| self.host.source.place(shown.display));
+        if event.at().is_some() && on.is_none() {
+            return;
+        }
+        if let Some(control) = &mut self.reins.control {
+            control.send(event, on, &|| self.host.is_present(self.viewer));
+        }
+    }
+
+    /// Lets go of all keys and buttons first, where the old picture was.
+    pub(crate) fn show(&mut self, picture: Option<Picture>) {
+        if let Some(control) = &mut self.reins.control {
+            control.release_all();
+        }
+        self.reins.picture = picture;
     }
 
     /// Denies whatever is waiting, tells the launcher to stop the agent, and ends the host.
@@ -220,6 +248,7 @@ impl Host {
                 control,
                 latest: NOBODY,
                 driver: Driver::Local,
+                picture: None,
             }),
             seat: watch::Sender::default(),
             pairing: Pairing::default(),
@@ -232,11 +261,16 @@ impl Host {
     /// A host without its servers.
     #[cfg(test)]
     pub(crate) fn for_test(name: &str, control: Option<Box<dyn InputSink>>) -> Self {
+        Self::for_test_on(Source::TestPattern, name, control)
+    }
+
+    #[cfg(test)]
+    fn for_test_on(source: Source, name: &str, control: Option<Box<dyn InputSink>>) -> Self {
         let path = std::env::temp_dir().join(format!("wingseat-{name}-{}", std::process::id()));
         let log = Log::open(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         let address = SocketAddr::from(([127, 0, 0, 1], 0));
-        Self::new(Duration::from_secs(60), control, log, address, Source::TestPattern).unwrap()
+        Self::new(Duration::from_secs(60), control, log, address, source).unwrap()
     }
 
     /// Runs until the viewer presses Stop. `on_link` receives each new pairing link; there is one
@@ -256,6 +290,7 @@ impl Host {
             result = agent::serve(agents, host.clone()) => result,
             () = host.expire_asks() => Ok(()),
             () = host.pause_on_local_use(config.local_uses) => Ok(()),
+            () = host.watch_displays() => Ok(()),
             () = async { host.shutdown().await; tokio::time::sleep(FAREWELL).await } => Ok(()),
         };
         let _ = std::fs::remove_file(&config.socket);
@@ -352,6 +387,7 @@ impl Host {
                 self.pairing.retire();
                 reins.gate.viewer_paired(device, Instant::now());
                 reins.latest += 1;
+                reins.picture = None;
                 self.present.store(reins.latest, Ordering::SeqCst);
                 Ok(reins.latest)
             }
@@ -500,6 +536,20 @@ impl Host {
         }
     }
 
+    /// The status brings the new list, and the page asks for another picture if it needs one.
+    async fn watch_displays(&self) {
+        let mut tick = tokio::time::interval(DISPLAYS_TICK);
+        let mut before = self.source.displays();
+        loop {
+            tick.tick().await;
+            let now = self.source.displays();
+            if now != before {
+                before = now;
+                self.changed();
+            }
+        }
+    }
+
     /// Someone at the Mac has the turn as soon as they touch it, and only the viewer hands it back. While
     /// nobody watches there is nothing to pause.
     async fn pause_on_local_use(&self, uses: Option<fn() -> u32>) {
@@ -555,7 +605,6 @@ mod tests {
     use super::*;
     use crate::gate::{Purpose, Turn, Vendor};
     use crate::input::Injector;
-    use objc2_core_foundation::CGRect;
     use objc2_core_graphics::{CGEvent, CGEventField};
     use std::sync::OnceLock;
 
@@ -586,7 +635,7 @@ mod tests {
     }
 
     impl InputSink for Unlucky {
-        fn send(&mut self, _: InputEvent, _: &dyn Fn() -> bool) {
+        fn send(&mut self, _: InputEvent, _: Option<Display>, _: &dyn Fn() -> bool) {
             let host = self.host.get().unwrap();
             let is_open = host.reins.try_lock().is_ok();
             if is_open {
@@ -611,7 +660,7 @@ mod tests {
         }
     }
 
-    const KEY: fn(&mut Viewing) = |viewing| viewing.input(InputEvent::Text { text: "x".into() });
+    const KEY: fn(&mut Viewing) = |viewing| viewing.input(InputEvent::Text { text: "x".into() }, None);
 
     #[test]
     fn input_in_flight_does_not_outlive_the_revoke() {
@@ -654,15 +703,15 @@ mod tests {
                 revoking.send(revoke).unwrap();
             }
         };
-        let sink = Injector::new(post, || CGRect::ZERO);
+        let sink = Injector::new(post);
         let host = Arc::new(Host::for_test("paste", Some(Box::new(sink))));
         assert!(shared.set(host.clone()).is_ok());
         let viewer = pair(&host);
         assert_eq!(viewer, 1);
         host.as_viewer(viewer, |viewing| {
             viewing.take_over();
-            viewing.input(InputEvent::Key { code: "ShiftLeft".into(), down: true });
-            viewing.input(InputEvent::Text { text: "x".repeat(20_000) });
+            viewing.input(InputEvent::Key { code: "ShiftLeft".into(), down: true }, None);
+            viewing.input(InputEvent::Text { text: "x".repeat(20_000) }, None);
         });
         revoked.recv().unwrap().join().unwrap();
         let events: Vec<_> = typed.try_iter().collect();
@@ -889,5 +938,96 @@ mod tests {
             assert!(host.reins.try_lock().is_err(), "a delivery could slip in here");
         });
         assert!(matches!(host.deliver(id), Verdict::Deny(_)));
+    }
+
+    /// What a viewer's clicks become on a Mac whose displays change.
+    #[cfg(debug_assertions)]
+    mod displays {
+        use super::*;
+        use crate::input::Button;
+
+        const MAIN: Display =
+            Display { id: 1, is_built_in: true, width: 1512.0, height: 982.0, origin: (0.0, 0.0) };
+        const LEFT: Display =
+            Display { id: 2, is_built_in: false, width: 1920.0, height: 1080.0, origin: (-1920.0, -100.0) };
+
+        fn mac(
+            name: &str,
+            displays: fn() -> Vec<Display>,
+        ) -> (Host, ViewerId, impl Fn() -> Vec<(u32, f64, f64)>) {
+            let (tx, posted) = std::sync::mpsc::channel();
+            let post = move |event: &CGEvent| {
+                let at = CGEvent::location(Some(event));
+                tx.send((CGEvent::r#type(Some(event)).0, at.x, at.y)).unwrap();
+            };
+            let sink = Box::new(Injector::new(post));
+            let host = Host::for_test_on(Source::PatternOn(displays), name, Some(sink));
+            let viewer = pair(&host);
+            host.as_viewer(viewer, |viewing| viewing.take_over());
+            (host, viewer, move || posted.try_iter().collect())
+        }
+
+        fn show(host: &Host, viewer: ViewerId, number: u32, display: Display) {
+            let picture = Picture { number, display: Some(display) };
+            host.as_viewer(viewer, |viewing| viewing.show(Some(picture))).unwrap();
+        }
+
+        fn press(host: &Host, viewer: ViewerId, picture: Option<u32>) {
+            let at = (0.5, 0.5).try_into().unwrap();
+            let event = InputEvent::Button { at, button: Button::Left, down: true, clicks: 1 };
+            host.as_viewer(viewer, |viewing| viewing.input(event, picture)).unwrap();
+        }
+
+        const DOWN: u32 = 1;
+        const UP: u32 = 2;
+
+        #[test]
+        fn a_drag_ends_on_the_display_where_it_was_and_nothing_late_lands_on_the_next() {
+            let (host, viewer, posted) = mac("switch", || vec![MAIN, LEFT]);
+            press(&host, viewer, None);
+            assert_eq!(posted(), [], "no picture, no place");
+            show(&host, viewer, 1, MAIN);
+            press(&host, viewer, Some(1));
+            show(&host, viewer, 2, LEFT);
+            assert_eq!(posted(), [(DOWN, 756.0, 491.0), (UP, 756.0, 491.0)]);
+            press(&host, viewer, Some(1));
+            press(&host, viewer, None);
+            assert_eq!(posted(), []);
+            press(&host, viewer, Some(2));
+            assert_eq!(posted(), [(DOWN, -960.0, 440.0)]);
+        }
+
+        #[test]
+        fn a_click_follows_a_display_that_was_moved_but_not_one_that_changed_its_size_or_is_gone() {
+            static LEFT_NOW: Mutex<Option<Display>> = Mutex::new(Some(LEFT));
+            let set = |display| *LEFT_NOW.lock().unwrap() = display;
+            let (host, viewer, posted) =
+                mac("unplug", || [Some(MAIN), *LEFT_NOW.lock().unwrap()].into_iter().flatten().collect());
+            show(&host, viewer, 1, LEFT);
+            set(Some(Display { origin: (1512.0, 0.0), ..LEFT }));
+            press(&host, viewer, Some(1));
+            assert_eq!(posted(), [(DOWN, 2472.0, 540.0)]);
+            for other in [
+                None,
+                Some(Display { width: 1080.0, height: 1920.0, ..LEFT }),
+                Some(Display { id: 3, ..LEFT }),
+            ] {
+                set(other);
+                press(&host, viewer, Some(1));
+                assert_eq!(posted(), [], "{other:?}");
+            }
+        }
+
+        /// Both pages count from 1.
+        #[test]
+        fn the_next_viewer_does_not_click_on_the_picture_of_the_one_before() {
+            let (host, viewer, posted) = mac("next", || vec![MAIN]);
+            show(&host, viewer, 1, MAIN);
+            host.leave(true);
+            let next = pair(&host);
+            host.as_viewer(next, |viewing| viewing.take_over());
+            press(&host, next, Some(1));
+            assert_eq!(posted(), []);
+        }
     }
 }

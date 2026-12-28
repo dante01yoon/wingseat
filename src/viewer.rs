@@ -28,17 +28,20 @@ use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 use crate::auth::{Arrival, DeviceId, DeviceStatus, WayBack};
+use crate::awake::Awake;
 use crate::gate::{Question, Status};
-use crate::host::{Hands, Host, ViewerId, Viewing};
+use crate::host::{Hands, Host, Picture, ViewerId, Viewing};
 use crate::input::InputEvent;
 use crate::log::Entry;
-use crate::media::{HostTime, Session};
+use crate::media::{Display, DisplayId, HostTime, Session, Source};
 
 const PAIRING_TIMEOUT: Duration = Duration::from_secs(5);
 /// The page pings every second. A phone that fell asleep or lost Wi-Fi must not look present.
 const SILENCE_LIMIT: Duration = Duration::from_secs(10);
 /// How long we try to tell a replaced connection, which is probably dead.
 const LAST_WORD: Duration = Duration::from_millis(200);
+/// Longer than it takes to start a capture.
+const BETWEEN_CAPTURES: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 64;
 const MAX_MESSAGE: usize = 64 * 1024;
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
@@ -54,8 +57,13 @@ enum FromViewer {
     Return {
         secret: String,
     },
+    /// Asks for a picture, in place of the one before.
     Offer {
         sdp: String,
+        /// The page counts them from 1.
+        picture: u32,
+        /// The main one if there is no such display.
+        display: Option<DisplayId>,
     },
     Ping {
         sent: f64,
@@ -67,6 +75,8 @@ enum FromViewer {
     TakeOver,
     Input {
         event: InputEvent,
+        /// The one that was on the page.
+        picture: Option<u32>,
     },
     HandBack,
     /// Asks for `Session`.
@@ -110,9 +120,13 @@ enum ToViewer {
         can_control: bool,
         #[serde(flatten)]
         hands: Hands,
+        /// The main one first. Empty if there is nothing to choose.
+        displays: Vec<Display>,
     },
     Answer {
         sdp: String,
+        picture: u32,
+        display: Option<Display>,
     },
     /// `host_us` is on the clock the video's RTP timestamps use.
     Pong {
@@ -121,6 +135,7 @@ enum ToViewer {
     },
     VideoFailed {
         reason: String,
+        picture: u32,
     },
     Stopping,
     /// `clean` means every launcher confirmed that its agent and its commands are gone.
@@ -369,6 +384,7 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
     let mut changes = host.changes();
     // Its own task, so a slow WebSocket cannot stall frames. Dropping the set stops the capture.
     let mut video = JoinSet::new();
+    let mut latest = 0;
     changes.mark_changed();
     loop {
         tokio::select! {
@@ -376,19 +392,31 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                 let message = message.context("closed")??;
                 match parse(message)? {
                     FromViewer::Pair { .. } | FromViewer::Return { .. } => return Err(Malformed.into()),
-                    FromViewer::Offer { sdp } => {
-                        video.shutdown().await;
-                        let reply = match Session::accept(&sdp, host.authority.ip(), host.source).await {
+                    FromViewer::Offer { sdp, picture, display } => {
+                        latest = picture;
+                        host.as_viewer(viewer, |viewing| viewing.show(None));
+                        if !video.is_empty() {
+                            keep_display_on(host.source);
+                        }
+                        // Without waiting for the old one. If macOS is slow to start its capture, approvals and
+                        // Stop would wait too.
+                        video = JoinSet::new();
+                        let display = host.source.choose(display);
+                        let accepted =
+                            Session::accept(&sdp, host.authority.ip(), host.source, display).await;
+                        let reply = match accepted {
                             Ok((answer, session)) => {
+                                let start = |viewing: &mut Viewing| {
+                                    viewing.show(Some(Picture { number: picture, display }));
+                                    video.spawn(stream(&paired.app.host, viewer, session));
+                                };
                                 // That took a moment, and the picture is for the viewer only.
-                                if host
-                                    .as_viewer(viewer, |_| drop(video.spawn(stream(&paired.app.host, viewer, session))))
-                                    .is_none() {
+                                if host.as_viewer(viewer, start).is_none() {
                                     continue;
                                 }
-                                ToViewer::Answer { sdp: answer }
+                                ToViewer::Answer { sdp: answer, picture, display }
                             }
-                            Err(error) => ToViewer::VideoFailed { reason: format!("{error:#}") },
+                            Err(error) => ToViewer::VideoFailed { reason: format!("{error:#}"), picture },
                         };
                         send(socket, &reply).await?;
                     }
@@ -403,8 +431,8 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
                     }
                     FromViewer::TakeOver => drop(host.as_viewer(viewer, |viewing| viewing.take_over())),
                     FromViewer::HandBack => drop(host.as_viewer(viewer, |viewing| viewing.hand_back())),
-                    FromViewer::Input { event } => {
-                        host.as_viewer(viewer, |viewing| viewing.input(event));
+                    FromViewer::Input { event, picture } => {
+                        host.as_viewer(viewer, |viewing| viewing.input(event, picture));
                     }
                     FromViewer::Stop => drop(host.as_viewer(viewer, |viewing| viewing.stop())),
                     FromViewer::Session => {
@@ -425,19 +453,32 @@ async fn converse(socket: &mut WebSocket, paired: &Paired, heard: &watch::Sender
             }
             _ = changes.changed() => {
                 if let Some((status, hands)) = host.status(viewer) {
-                    let can_control = host.can_control;
-                    send(socket, &ToViewer::Status { status, can_control, hands }).await?;
+                    let (can_control, displays) = (host.can_control, host.source.displays());
+                    send(socket, &ToViewer::Status { status, can_control, hands, displays }).await?;
                 }
             }
             Some(ended) = video.join_next() => {
                 let Err(error) = ended?;
-                send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}") }).await?;
+                // The page may ask for another display now.
+                keep_display_on(host.source);
+                send(socket, &ToViewer::VideoFailed { reason: format!("{error:#}"), picture: latest }).await?;
             }
             _ = host.stopped() => {
                 send(socket, &ToViewer::Stopping).await?;
                 return send(socket, &ToViewer::Stopped { clean: host.shutdown().await }).await;
             }
         }
+    }
+}
+
+/// From one capture to the next. A display that only the old one kept on could turn off in between.
+fn keep_display_on(source: Source) {
+    if matches!(source, Source::Screen) {
+        let awake = Awake::display();
+        tokio::spawn(async move {
+            tokio::time::sleep(BETWEEN_CAPTURES).await;
+            drop(awake);
+        });
     }
 }
 

@@ -93,6 +93,12 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
                 source = Source::BusyPattern(Duration::from_millis(every));
             }
             #[cfg(debug_assertions)]
+            "--pattern-displays" => {
+                let file = args.next().context("--pattern-displays needs a file")?;
+                PATTERN_DISPLAYS.get_or_init(|| file.into());
+                source = Source::PatternOn(pattern_displays);
+            }
+            #[cfg(debug_assertions)]
             "--window-only" => {
                 source = Source::WindowOf(args.next().context("--window-only needs a process id")?.parse()?);
             }
@@ -110,6 +116,23 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
         control = Some(Box::new(permitted(injector)?));
     }
     Ok(Config { listen, socket, patience: PATIENCE, source, control, local_uses })
+}
+
+#[cfg(debug_assertions)]
+static PATTERN_DISPLAYS: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// One line for each: its number, left, top, width and height. A bench rewrites the file to plug a display
+/// in or out.
+#[cfg(debug_assertions)]
+fn pattern_displays() -> Vec<wingseat::media::Display> {
+    let text = PATTERN_DISPLAYS.get().and_then(|path| std::fs::read_to_string(path).ok()).unwrap_or_default();
+    let display = |line: &str| {
+        let numbers: Vec<f64> = line.split_whitespace().map_while(|number| number.parse().ok()).collect();
+        let [id, left, top, width, height] = numbers[..] else { return None };
+        let origin = (left, top);
+        Some(wingseat::media::Display { id: id as u32, is_built_in: false, width, height, origin })
+    };
+    text.lines().filter_map(display).collect()
 }
 
 fn permitted(injector: impl FnOnce() -> Injector) -> Result<Injector> {

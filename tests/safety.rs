@@ -213,7 +213,7 @@ async fn malformed_host_replies_block() {
 async fn a_failed_picture_is_reported_and_approvals_go_on() {
     let mut host = TestHost::start(PATIENT, None).await;
     let mut viewer = host.pair().await;
-    viewer.send(json!({ "type": "offer", "sdp": "v=0" })).await;
+    viewer.send(json!({ "type": "offer", "sdp": "v=0", "picture": 1, "display": null })).await;
     let failure = viewer.next().await.unwrap();
     assert_eq!(failure["type"], "video_failed");
     assert!(failure["reason"].as_str().unwrap().contains("H.264"));
@@ -534,12 +534,14 @@ async fn foreign_origins_and_hosts_are_refused() {
 
 #[tokio::test]
 async fn input_needs_the_grant_at_the_mac_and_the_turn_in_the_browser() {
-    let click = json!({ "type": "input", "event": {
+    let click = json!({ "type": "input", "picture": 1, "event": {
         "kind": "button", "at": [0.5, 0.5], "button": "left", "down": true, "clicks": 1 } });
 
     let recorder = Recorder::default();
     let mut host = TestHost::start(PATIENT, Some(recorder.clone())).await;
     let mut viewer = host.pair().await;
+    viewer.show(1, None).await;
+    recorder.take();
     viewer.send(click.clone()).await;
     viewer.settle().await;
     assert!(recorder.take().is_empty(), "the agent has the turn");
@@ -598,6 +600,8 @@ async fn using_the_mac_itself_pauses_the_agent_until_the_viewer_hands_back() {
     let status = viewer.status(|_| true).await;
     assert_eq!((&status["turn"], &status["is_local"]), (&json!("agent"), &json!(false)), "it was before");
 
+    viewer.show(1, None).await;
+    recorder.take();
     let mut risky = hook(&host.socket, "Bash").await;
     let id = viewer.waiting_ask().await;
     touch();
@@ -605,7 +609,7 @@ async fn using_the_mac_itself_pauses_the_agent_until_the_viewer_hands_back() {
     assert_eq!((&status["is_local"], &status["has_control"]), (&json!(true), &json!(false)));
     let mut read = hook(&host.socket, "Read").await;
     viewer.send(json!({ "type": "decide", "id": id, "allow": true })).await;
-    let click = json!({ "type": "input", "event": {
+    let click = json!({ "type": "input", "picture": 1, "event": {
         "kind": "button", "at": [0.5, 0.5], "button": "left", "down": true, "clicks": 1 } });
     viewer.send(click).await;
     viewer.settle().await;
