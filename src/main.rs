@@ -8,13 +8,14 @@ use wingseat::gate::Vendor;
 use wingseat::host::{Config, Host};
 use wingseat::input::{Injector, InputSink};
 use wingseat::media::Source;
-use wingseat::{agent, doctor, hook, launch};
+use wingseat::{agent, doctor, hook, launch, qr};
 
 const USAGE: &str = "\
 Watch the AI agent working on your Mac from any browser, approve what matters, take over any time.
 
   wingseat host [--listen IP:PORT] [--control] [--test-pattern]
-      Show this Mac's screen and answer approvals. Prints a single-use link for the viewer.
+      Show this Mac's screen and answer approvals. Prints a single-use link for the viewer,
+      and a QR code of it if you listen on a LAN or Tailscale address.
       --listen         a loopback, LAN or Tailscale address (default 127.0.0.1:7878)
       --control        let the viewer use the mouse and keyboard (default: view-only)
       --test-pattern   stream a synthetic picture instead of the screen
@@ -23,6 +24,7 @@ Watch the AI agent working on your Mac from any browser, approve what matters, t
   wingseat claude [ARGS...]
   wingseat codex [ARGS...]
       Run Claude Code or Codex with every risky action waiting for the viewer. Use another terminal.
+      This Mac does not fall asleep by itself meanwhile. Closing a laptop's lid still puts it to sleep.
 
   wingseat doctor
       Check permissions, agents and hooks, and say how to fix what is wrong. Changes nothing.
@@ -103,8 +105,14 @@ fn permitted(injector: impl FnOnce() -> Injector) -> Result<Injector> {
 
 fn serve(config: Config) -> Result<ExitCode> {
     let runtime = tokio::runtime::Runtime::new()?;
-    let result =
-        runtime.block_on(Host::run(config, |link| println!("Open once in the viewer's browser: {link}")));
+    // No other device could open a link to this Mac's own loopback address.
+    let is_for_others = !config.listen.ip().is_loopback();
+    let result = runtime.block_on(Host::run(config, move |link| {
+        println!("Open once in the viewer's browser: {link}");
+        if is_for_others && let Some(code) = qr::for_this_terminal(link) {
+            print!("{code}");
+        }
+    }));
     // Do not wait for media threads; the process ends here.
     runtime.shutdown_background();
     result.map(|()| ExitCode::SUCCESS)

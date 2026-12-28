@@ -82,13 +82,13 @@ git clone https://github.com/dante01yoon/wingseat && cd wingseat
 wingseat doctor
 ```
 
-**2. Start the host.** It prints a link that works once. For a phone, use your Mac's Tailscale address:
+**2. Start the host.** It prints a link that works once. For a phone, use your Mac's Tailscale address, which `wingseat doctor` tells you:
 
 ```sh
 wingseat host --control --listen 100.x.y.z:7878
 ```
 
-**3. Open the link** on your phone.
+**3. Open the link** on your phone: point its camera at the QR code below the link. The code needs a terminal of about 41 columns and 22 rows.
 
 **4. Start the agent** in a different terminal app:
 
@@ -165,7 +165,9 @@ If the connection drops, the page comes back by itself. Requests that were waiti
 ## Safety
 
 > [!WARNING]
-> **Keep the page open on your phone.** There are no notifications yet. About 10 seconds after you lock the phone or switch apps, Wingseat counts you as gone and denies what the agent asks. Your Mac also has to stay awake. [Both are first on the roadmap](docs/ROADMAP.md).
+> **Keep the page open on your phone.** There are no notifications yet. About 10 seconds after you lock the phone or switch apps, Wingseat counts you as gone and denies what the agent asks. [This is first on the roadmap](docs/ROADMAP.md).
+>
+> **Keep a laptop's lid open.** Wingseat stops your Mac from falling asleep by itself while an agent runs. Closing the lid still puts it to sleep, and so does an empty battery.
 
 > [!IMPORTANT]
 > **An allowed command is not sandboxed.** It can do whatever you can. Agents started without `wingseat` are not gated, reading files never asks in Claude Code, and a phone left unlocked can approve. Read [what it does not protect against](docs/THREAT_MODEL.md#what-it-does-not-protect-against) before you rely on this.
@@ -212,7 +214,7 @@ Pick one of the others if you want many agents, many machines or Windows. Pick W
 | Computers you can control | Mac | Mac, Windows, Linux, Android | Mac, Windows, Linux | Mac, Windows, Linux | Mac, Windows, Linux |
 | Sound | ❌ | ✅ | ✅ | ✅ | not found |
 | File transfer | ❌ | ✅ | ✅ | not found | ✅ basic |
-| Wakes or unlocks the Mac | ❌ | login screen, not checked on a Mac | ✅ | keeps it awake, top plan | not found |
+| Wakes or unlocks the Mac | ❌ keeps it awake while an agent runs | login screen, not checked on a Mac | ✅ | keeps it awake, top plan | not found |
 | Licence | Apache-2.0 | AGPL-3.0 | AGPL-3.0 | proprietary | proprietary |
 
 **As a remote desktop, all four do more than Wingseat.** If you only want your Mac's screen on another device, use one of them. Wingseat is for the moment an agent wants to do something and you are not at the desk. You can run it next to any of them.
@@ -292,6 +294,8 @@ No test needs a permission except `latency.mjs --screen`, `input.mjs` and `ios.m
 | `src/gate.rs` | Every approval decision. No I/O. Start here |
 | `src/viewer.rs`, `src/auth.rs`, `src/tailscale.rs` | The human's channel: page, WebSocket, pairing, devices |
 | `src/agent.rs`, `src/hook.rs` | The agent's channel: socket and hook |
+| `src/awake.rs` | Keeping the Mac awake |
+| `src/qr.rs` | The pairing link as a QR code |
 | `src/launch.rs`, `src/claude.rs`, `src/codex.rs`, `src/process.rs` | Starting an agent with the gate in place, and ending it |
 | `src/card.rs`, `src/log.rs` | What an approval shows, and what is kept of it |
 | `src/doctor.rs` | `wingseat doctor` |

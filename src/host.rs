@@ -13,6 +13,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::timeout;
 
 use crate::auth::{Arrival, Authority, DeviceId, DeviceStatus, Pairing, Seat};
+use crate::awake::Awake;
 use crate::gate::{AskId, Gate, Status, ToolCall, Verdict};
 use crate::input::{InputEvent, InputSink};
 use crate::log::Log;
@@ -144,6 +145,8 @@ struct Launchers {
 pub(crate) struct Launcher<'a> {
     host: &'a Host,
     clean: Cell<bool>,
+    /// Held here and not by the launcher, because a suspended launcher outlives Stop.
+    _awake: Awake,
 }
 
 impl Launcher<'_> {
@@ -428,7 +431,7 @@ impl Host {
 
     pub(crate) fn launcher(&self) -> Launcher<'_> {
         self.launchers.send_modify(|launchers| launchers.running += 1);
-        Launcher { host: self, clean: Cell::new(false) }
+        Launcher { host: self, clean: Cell::new(false), _awake: Awake::system() }
     }
 
     async fn expire_asks(&self) {

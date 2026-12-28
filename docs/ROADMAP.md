@@ -11,7 +11,7 @@ Today the promise breaks here. You have to keep the page open.
 | Gap | Plan | Done when |
 |---|---|---|
 | A locked phone means a denial about 10 seconds later, and nothing tells you | Notify the phone and hold the request for a limited time, two minutes to begin with. Still no answer, still a no. The notification only says that something waits: no command and no Allow button, because you must see the whole request | On a locked iPhone, 20 of 20 requests notify within 10 s, and opening one shows the live request. No action runs without an Allow, also when the notification is late, lost or opened twice |
-| The Mac falls asleep | Keep it awake while an agent runs under Wingseat, and let go when it ends | An agent idle for longer than the sleep setting still reaches the phone. No assertion is left after Stop, a crash or a normal end |
+| The Mac falls asleep | Built: it [stays awake](DESIGN.md#staying-awake) while an agent runs under Wingseat, and nothing is left after Stop, a crash or a normal end (`tests/awake.rs`). Still to do: watch it on a Mac that would otherwise have gone to sleep | An agent idle for longer than the sleep setting still reaches the phone |
 | macOS does not know who made the build | Sign and notarize the release | A copy downloaded with a browser opens without a workaround |
 
 **To decide first:** on an iPhone, web notifications need the page [on the Home Screen](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/) and go through Apple's servers. We also expect them to need HTTPS, which Tailscale can provide. This would be the first thing to leave your network, so it has to be off until you turn it on, and carry no details. If that cannot be built without weakening [the principles](STRATEGY.md#principles), we write down why and look for another way.
@@ -20,8 +20,7 @@ Today the promise breaks here. You have to keep the page open.
 
 | Gap | Plan | Done when |
 |---|---|---|
-| You type a long link into the phone. TailRemote shows a QR code | Show the pairing link as a QR code in the terminal. Anything that can read the terminal can still read it, so it stays single use | The first request is answered within 3 minutes of the install, in 4 of 5 tries by people who have not seen it |
-| You look up the Mac's Tailscale address yourself | Find it, and offer it. Never listen on it without being told to | `wingseat doctor` prints the exact command to run |
+| You type a long link into the phone. TailRemote shows a QR code | Built: a [QR code](DESIGN.md#the-qr-code) below the link, which stays single use. Still to do: watch people use it, with a real phone | The first request is answered within 3 minutes of the install, in 4 of 5 tries by people who have not seen it |
 
 ## 3. Control that holds up on a real phone
 
