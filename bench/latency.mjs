@@ -8,6 +8,9 @@
 // --link URL measures against a host that is already running, for example on another machine. Copy this
 // file and web/pure.js there, with the same folders, and start the host with --listen and its LAN address.
 //
+// Some Macs draw even an empty headless page at 10 to 25 Hz, and "fps" cannot be more. "framesPerSecond" says
+// what arrived and was decoded.
+//
 // Without --headless it opens one window with a temporary profile, and closes it at the end. A run
 // counts only if that window was in view all the time: a locked, sleeping or covered one fails.
 
@@ -122,24 +125,29 @@ try {
       const watch = () => (wasHidden ||= document.visibilityState !== "visible");
       document.addEventListener("visibilitychange", watch);
       const frames = [];
+      const shownAt = [];
       let clockErrorMs;
       const collect = ({ detail }) => {
         frames.push(detail.ageMs);
+        shownAt.push(performance.now());
         clockErrorMs = detail.clockErrorMs;
       };
       const { videoWidth, videoHeight } = video;
-      const receivedBytes = async () =>
-        [...(await window.peer.getStats()).values()].find((stat) => stat.type === "inbound-rtp").bytesReceived;
-      const bytesBefore = await receivedBytes();
+      const stats = async () => [...(await window.peer.getStats()).values()].find((stat) => stat.type === "inbound-rtp");
+      const statsBefore = await stats();
       const before = video.getVideoPlaybackQuality();
       video.addEventListener("frameshown", collect);
       await new Promise((resolve) => setTimeout(resolve, ms));
       video.removeEventListener("frameshown", collect);
       document.removeEventListener("visibilitychange", watch);
       const after = video.getVideoPlaybackQuality();
-      const megabits = (((await receivedBytes()) - bytesBefore) * 8) / 1e6;
+      const statsAfter = await stats();
+      const since = (key) => statsAfter[key] - statsBefore[key];
+      const megabits = (since("bytesReceived") * 8) / 1e6;
       return {
-        frames, clockErrorMs, megabits, videoWidth, videoHeight, wasHidden,
+        frames, shownAt, clockErrorMs, megabits, videoWidth, videoHeight, wasHidden,
+        received: since("framesReceived"), decoded: since("framesDecoded"), unshown: since("framesDropped"), freezes: since("freezeCount"),
+        bufferMs: (since("jitterBufferDelay") / since("jitterBufferEmittedCount")) * 1000,
         dropped: after.droppedVideoFrames - before.droppedVideoFrames,
         displayHz: await new Promise((resolve) => {
           const times = [];
@@ -162,6 +170,10 @@ try {
         resolution: `${result.videoWidth}x${result.videoHeight}`,
         frames: result.frames.length,
         fps: Number((result.frames.length / args.seconds).toFixed(1)),
+        framesPerSecond: Object.fromEntries(["received", "decoded", "unshown"].map((key) => [key, Number((result[key] / args.seconds).toFixed(1))])),
+        freezes: result.freezes,
+        browsersBufferMs: Number(result.bufferMs.toFixed(1)),
+        longestPauseMs: Math.round(Math.max(...result.shownAt.slice(1).map((at, i) => at - result.shownAt[i]))),
         viewerRefreshHz: Math.round(result.displayHz),
         latencyMs: { min: at(0), p50: at(0.5), p95: at(0.95), max: at(1) },
         clockErrorMs: Number(result.clockErrorMs.toFixed(2)),

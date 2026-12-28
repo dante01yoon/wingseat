@@ -3,7 +3,7 @@
 //
 //   CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true cargo build --release --target-dir target/bench
 //   npm --prefix bench install
-//   node bench/link.mjs [--rate 3] [--delay 80] [--queue 250] [--loss 0] [--taps 100] [--still]
+//   node bench/link.mjs [--rate 3] [--delay 80] [--queue 250] [--loss 0] [--jitter 0] [--taps 100] [--still]
 //
 // --rate   Mbit/s in each direction, for all packets together. 0 is no limit
 // --delay  ms in each direction, so a round trip takes twice that
@@ -11,6 +11,10 @@
 // --loss   percent of the video's packets that are lost on top of that
 // --slides  a new picture every 2 s and none in between, as from a screen that stands still. Reports how
 //          soon it is shown and how much of its detail is there before the next, instead of taps
+// --jitter  up to this many ms, about 8 times a second, in which nothing arrives. Then all of it does at
+//          once, as over Wi-Fi
+// --echo IP:PORT  sends the video's packets to another machine and back on top of that, over the real network.
+//          There, run:  node -e 'const s = require("dgram").createSocket("udp4"); s.on("message", (m, f) => s.send(m, f.port, f.address)); s.bind(47800)'
 // --drop-to R  Mbit/s from halfway on. --still  the plain test pattern instead of grainy video
 // --binary PATH  another build to measure. --check  fails if the bar in docs/ROADMAP.md is missed
 //
@@ -37,7 +41,7 @@ const text = (value) => ({ type: "string", default: value });
 const flag = { type: "boolean", default: false };
 const { values: args } = parseArgs({
   options: {
-    rate: text("3"), delay: text("80"), queue: text("250"), loss: text("0"), taps: text("100"), "drop-to": { type: "string" },
+    rate: text("3"), delay: text("80"), queue: text("250"), loss: text("0"), jitter: text("0"), taps: text("100"), "drop-to": { type: "string" }, echo: { type: "string" },
     still: flag, slides: flag, check: flag, binary: text(file("../target/bench/release/wingseat")),
     chrome: text("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
   },
@@ -79,6 +83,8 @@ class Wire {
   #freeAt = 0;
   #travelling = [];
   #timer = null;
+  #nextStall = 0;
+  #openAt = 0;
 
   /** How long a packet would wait now, in ms. */
   get wait() {
@@ -98,7 +104,20 @@ class Wire {
     else this.send(bytes, arrive);
   }
 
+  /** Holds everything back for a moment, again and again. */
+  #stall() {
+    const now = performance.now();
+    if (now < this.#nextStall) return;
+    this.#nextStall = now + Math.random() * 250;
+    this.#openAt = now + Math.random() * Number(args.jitter);
+  }
+
   #deliver = () => {
+    this.#stall();
+    if (performance.now() < this.#openAt) {
+      this.#timer = setTimeout(this.#deliver, this.#openAt - performance.now());
+      return;
+    }
     while (this.#travelling[0]?.at <= performance.now()) this.#travelling.shift().arrive();
     const next = this.#travelling[0];
     this.#timer = next ? setTimeout(this.#deliver, Math.max(0, next.at - performance.now())) : null;
@@ -129,15 +148,26 @@ async function forwardTcp(port) {
   return server.address().port;
 }
 
+/** What sends a packet around by way of the other machine, if there is one. */
+async function detour(deliver) {
+  if (!args.echo) return deliver;
+  const [address, port] = args.echo.split(":");
+  const socket = createSocket("udp4").on("message", deliver);
+  socket.bind(0);
+  await once(socket, "listening");
+  return (data) => socket.send(data, Number(port), address);
+}
+
 /** @returns {Promise<number>} where the page finds the host's video socket */
 async function forwardUdp(port) {
   const [near, far] = [createSocket("udp4"), createSocket("udp4")];
   let page;
+  const [toHost, toPage] = [await detour((data) => far.send(data, port, HOME)), await detour((data) => near.send(data, page, HOME))];
   near.on("message", (data, from) => {
     page = from.port;
-    up.sendOrDrop(data.length + UDP_HEADERS, () => far.send(data, port, HOME));
+    up.sendOrDrop(data.length + UDP_HEADERS, () => toHost(data));
   });
-  far.on("message", (data) => down.sendOrDrop(data.length + UDP_HEADERS, () => near.send(data, page, HOME)));
+  far.on("message", (data) => down.sendOrDrop(data.length + UDP_HEADERS, () => toPage(data)));
   for (const socket of [near, far]) {
     socket.on("error", () => {});
     socket.bind(0, HOME);
@@ -253,7 +283,7 @@ try {
     screen.requestVideoFrameCallback(collect);
     window.received = async () => {
       const video = [...(await window.peer.getStats()).values()].find(({ type }) => type === "inbound-rtp");
-      return { at: performance.now(), bytes: video.bytesReceived, waited: video.jitterBufferDelay, emitted: video.jitterBufferEmittedCount, keyframes: video.keyFramesDecoded };
+      return { at: performance.now(), bytes: video.bytesReceived, waited: video.jitterBufferDelay, emitted: video.jitterBufferEmittedCount, keyframes: video.keyFramesDecoded, received: video.framesReceived, decoded: video.framesDecoded, dropped: video.framesDropped, freezes: video.freezeCount };
     };
   });
   await page.waitForSelector("#turn:not([hidden])");
@@ -300,7 +330,7 @@ try {
   };
   const seconds = (after.at - before.at) / 1000;
   const result = {
-    link: `${args.rate}${args["drop-to"] ? ` then ${args["drop-to"]}` : ""} Mbit/s, ${args.delay} ms each way, queue ${args.queue} ms, loss ${args.loss} %`,
+    link: `${args.rate}${args["drop-to"] ? ` then ${args["drop-to"]}` : ""} Mbit/s, ${args.delay} ms each way, queue ${args.queue} ms, loss ${args.loss} %, jitter ${args.jitter} ms`,
     picture: args.still ? "test pattern" : "grainy video",
     taps: taps.length,
     tapActedOnMs: summary(acted),
@@ -309,6 +339,8 @@ try {
     ofThatInTheBrowsersBufferMs: Math.round(((after.waited - before.waited) / (after.emitted - before.emitted)) * 1000),
     betweenPicturesMs: summary(gaps),
     fps: Number((during.length / seconds).toFixed(1)),
+    framesPerSecond: Object.fromEntries(["received", "decoded", "dropped"].map((key) => [key, Number(((after[key] - before[key]) / seconds).toFixed(1))])),
+    freezes: after.freezes - before.freezes,
     megabitsPerSecond: Number((((after.bytes - before.bytes) * 8) / 1e6 / seconds).toFixed(2)),
     keyframes: after.keyframes - before.keyframes,
     packetsDropped: down.dropped - droppedBefore,
