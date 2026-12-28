@@ -88,6 +88,11 @@ fn host_config(args: Vec<String>, socket: PathBuf) -> Result<Config> {
             "--control" => takes_control = true,
             "--pause-on-local-input" => local_uses = Some(uses_of_this_mac as fn() -> u32),
             #[cfg(debug_assertions)]
+            "--busy-pattern" => {
+                let every = args.next().context("--busy-pattern needs milliseconds")?.parse()?;
+                source = Source::BusyPattern(Duration::from_millis(every));
+            }
+            #[cfg(debug_assertions)]
             "--window-only" => {
                 source = Source::WindowOf(args.next().context("--window-only needs a process id")?.parse()?);
             }

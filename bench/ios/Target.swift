@@ -12,6 +12,8 @@ let lines = ["The quick brown fox jumps over the lazy dog", "Second line to copy
 var log: [[String: Any]] = []
 var cursor = NSPoint.zero
 var dropped = false
+/// Microseconds on the clock that the host stamps its frames with.
+func now() -> UInt64 { DispatchTime.now().uptimeNanoseconds / 1000 }
 
 final class App: NSApplication {
     var pressed: NSView?
@@ -26,7 +28,7 @@ final class App: NSApplication {
             let button = [.leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp].contains(event.type)
             if dequeue && button {
                 log.append(["kind": "\(event.type == .leftMouseDown || event.type == .leftMouseUp ? "left" : "right") \(event.type == .leftMouseDown || event.type == .rightMouseDown ? "down" : "up")",
-                            "clicks": event.clickCount, "x": cursor.x, "y": screen.height - cursor.y])
+                            "clicks": event.clickCount, "x": cursor.x, "y": screen.height - cursor.y, "at": now()])
             }
             return NSEvent.mouseEvent(
                 with: event.type, location: cursor, modifierFlags: event.modifierFlags, timestamp: event.timestamp,
@@ -120,7 +122,7 @@ func state() -> [String: Any] {
     let selection = text.selectedRange()
     return ["text": text.string, "selection": [selection.location, selection.length], "letters": letters, "log": log,
             "cursor": [cursor.x, screen.height - cursor.y], "scrolled": long.visibleRect.minY - 2000, "dropped": dropped,
-            "clipboard": text.clipboard,
+            "clipboard": text.clipboard, "now": now(),
             "places": ["file": box(desk, desk.file), "folder": box(desk, desk.folder), "rows": box(scroller, scroller.bounds),
                        "item": box(desk, NSRect(x: 300, y: 40, width: 160, height: 22)), "blank": box(desk, NSRect(x: 0, y: 240, width: 500, height: 60))]]
 }

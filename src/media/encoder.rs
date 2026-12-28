@@ -17,7 +17,12 @@ use tokio::sync::mpsc::{Sender, error::TrySendError};
 
 use super::{EncodedFrame, HostTime};
 
-const BITRATE: i64 = 12_000_000;
+/// How often a picture that stands still is sent again after a change. It gets sharper each time, and
+/// a browser may show a frame only once the next one arrives.
+const REPEATS: u32 = 60;
+/// The encoder saves up bitrate while nothing changes, and would spend it on a frame that a slow
+/// network needs seconds for. So the time from frame to frame is never longer than this for it.
+const MAX_STEP_US: u64 = 33_000;
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 pub struct Encoder {
@@ -30,6 +35,12 @@ struct State {
     session: Option<CompressionSession>,
     last_image: Option<CFRetained<CVPixelBuffer>>,
     last_time: Option<HostTime>,
+    /// The encoder's own time, for its rate control.
+    encoder_time: HostTime,
+    /// Left for the last image.
+    repeats: u32,
+    /// In bits per second.
+    bitrate: i64,
 }
 
 // SAFETY: CoreVideo and VideoToolbox objects may be used from any thread; the mutex serialises us.
@@ -54,14 +65,33 @@ impl Output {
 }
 
 impl Encoder {
-    pub fn new(frames: Sender<EncodedFrame>) -> Self {
+    pub fn new(frames: Sender<EncodedFrame>, bitrate: i64) -> Self {
         let output = Arc::new(Output { frames, needs_keyframe: AtomicBool::new(false) });
-        let state = State { output: Some(output), session: None, last_image: None, last_time: None };
+        let state = State {
+            output: Some(output),
+            session: None,
+            last_image: None,
+            last_time: None,
+            encoder_time: HostTime(0),
+            repeats: 0,
+            bitrate,
+        };
         Self { state: Mutex::new(state) }
     }
 
     pub fn encode(&self, image: &CVPixelBuffer, captured_at: HostTime) -> Result<()> {
-        self.state.lock().unwrap().encode(image, captured_at, false)
+        let mut state = self.state.lock().unwrap();
+        state.repeats = REPEATS;
+        state.encode(image, captured_at, false)
+    }
+
+    /// Sends the last image again if there was none since `before`, a few times.
+    pub fn repeat(&self, before: HostTime) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        match state.last_image.clone() {
+            Some(image) if state.takes_repeat(before) => state.encode(&image, HostTime::now(), false),
+            _ => Ok(()),
+        }
     }
 
     /// Re-encodes the last image as a keyframe. ScreenCaptureKit is silent while the screen is
@@ -72,6 +102,13 @@ impl Encoder {
             Some(image) => state.encode(&image, HostTime::now(), true),
             None => Ok(()),
         }
+    }
+
+    /// From the next frame on.
+    pub fn set_bitrate(&self, bitrate: i64) -> Result<()> {
+        let mut state = self.state.lock().unwrap();
+        state.bitrate = bitrate;
+        state.session.as_ref().map_or(Ok(()), |session| session.set_bitrate(bitrate))
     }
 
     /// Whether frames were dropped because nobody took them. [`refresh`](Self::refresh) recovers.
@@ -87,19 +124,27 @@ impl Encoder {
 }
 
 impl State {
+    fn takes_repeat(&mut self, before: HostTime) -> bool {
+        let is_due = self.repeats > 0 && self.last_time.is_some_and(|last| last <= before);
+        self.repeats -= u32::from(is_due);
+        is_due
+    }
+
     fn encode(&mut self, image: &CVPixelBuffer, captured_at: HostTime, keyframe: bool) -> Result<()> {
         let Some(output) = self.output.clone() else { return Ok(()) };
         let size = (CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image));
         if self.session.as_ref().is_none_or(|s| s.size != size) {
-            self.session = Some(CompressionSession::new(size)?);
+            self.session = Some(CompressionSession::new(size, self.bitrate)?);
         }
         // A refresh is stamped "now", which can be later than a frame already in flight.
         let captured_at = self.last_time.map_or(captured_at, |last| captured_at.max(HostTime(last.0 + 1)));
+        let step = self.last_time.map_or(1, |last| (captured_at.0 - last.0).min(MAX_STEP_US));
+        self.encoder_time.0 += step;
         self.last_time = Some(captured_at);
         self.last_image = Some(unsafe { CFRetained::retain(NonNull::from(image)) });
 
         let session = self.session.as_ref().expect("created above");
-        session.encode(image, captured_at, keyframe, output)
+        session.encode(image, captured_at, self.encoder_time, keyframe, output)
     }
 }
 
@@ -109,7 +154,7 @@ struct CompressionSession {
 }
 
 impl CompressionSession {
-    fn new(size: (usize, usize)) -> Result<Self> {
+    fn new(size: (usize, usize), bitrate: i64) -> Result<Self> {
         let on: &CFType = CFBoolean::new(true);
         let off: &CFType = CFBoolean::new(false);
         let mut raw = ptr::null_mut();
@@ -144,7 +189,7 @@ impl CompressionSession {
                 kVTCompressionPropertyKey_ProfileLevel,
                 kVTProfileLevel_H264_ConstrainedBaseline_AutoLevel,
             )?;
-            session.set(kVTCompressionPropertyKey_AverageBitRate, &CFNumber::new_i64(BITRATE))?;
+            session.set_bitrate(bitrate)?;
             session.set(kVTCompressionPropertyKey_ExpectedFrameRate, &CFNumber::new_i32(60))?;
             // Keyframes are large; send them only when the receiver asks.
             session.set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &CFNumber::new_i32(i32::MAX))?;
@@ -158,14 +203,23 @@ impl CompressionSession {
         Ok(())
     }
 
+    fn set_bitrate(&self, bitrate: i64) -> Result<()> {
+        self.set(unsafe { kVTCompressionPropertyKey_AverageBitRate }, &CFNumber::new_i64(bitrate))
+    }
+
     fn encode(
         &self,
         image: &CVPixelBuffer,
         captured_at: HostTime,
+        encoder_time: HostTime,
         keyframe: bool,
         output: Arc<Output>,
     ) -> Result<()> {
         let on_encoded = RcBlock::new(move |status, _flags, sample: *mut CMSampleBuffer| {
+            // The rate control leaves frames out to stay within a low bitrate.
+            if status == 0 && sample.is_null() {
+                return;
+            }
             let encoded = unsafe { sample.as_ref() }
                 .context("frame dropped by the encoder")
                 .and_then(|sample| unsafe { annex_b(sample) });
@@ -181,7 +235,7 @@ impl CompressionSession {
             });
             self.raw.encode_frame_with_output_handler(
                 image,
-                captured_at.to_cm(),
+                encoder_time.to_cm(),
                 kCMTimeInvalid,
                 force_key.as_ref().map(|d| d.as_opaque()),
                 ptr::null_mut(),
@@ -269,6 +323,19 @@ mod tests {
         send(5, true);
         send(6, false);
         assert_eq!([take(), take()], [Some(5), Some(6)]);
+    }
+
+    #[test]
+    fn a_still_picture_is_repeated_a_few_times_and_a_moving_one_never() {
+        let (frames, _received) = tokio::sync::mpsc::channel(1);
+        let encoder = Encoder::new(frames, 1);
+        let mut state = encoder.state.lock().unwrap();
+        assert!(!state.takes_repeat(HostTime(100)), "there is nothing to repeat yet");
+        (state.last_time, state.repeats) = (Some(HostTime(100)), 2);
+        assert!(!state.takes_repeat(HostTime(99)), "it may still be moving");
+        assert!(state.takes_repeat(HostTime(100)));
+        assert!(state.takes_repeat(HostTime(200)));
+        assert!(!state.takes_repeat(HostTime(300)), "and then it is sharp");
     }
 
     #[test]

@@ -287,6 +287,7 @@ node bench/mutants.mjs           # breaks the gate and the viewer checks in 59 w
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold
 node bench/local.mjs             # how fast someone at the Mac pauses the agent, only when the Mac has been idle; --by-hand while you use it
 node bench/latency.mjs           # latency with a test pattern; --screen for the real display
+node bench/link.mjs              # taps and picture over a slow link that it simulates; the file says which build it needs
 node bench/input.mjs             # moves the real cursor, only when the Mac has been idle
 ```
 

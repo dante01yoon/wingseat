@@ -203,7 +203,7 @@ mod tests {
     fn the_display_stays_on_exactly_while_the_screen_is_captured() {
         let (frames, _received) = tokio::sync::mpsc::channel(1);
         assert!(keeps_the_display_on(false));
-        let capture = Capture::start(Arc::new(Encoder::new(frames)), None).unwrap();
+        let capture = Capture::start(Arc::new(Encoder::new(frames, 12_000_000)), None).unwrap();
         assert!(keeps_the_display_on(true));
         drop(capture);
         assert!(keeps_the_display_on(false));
