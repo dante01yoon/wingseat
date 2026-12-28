@@ -105,7 +105,11 @@ impl Session {
             Event::Connected => {
                 self._producer = Some(match self.source {
                     Source::Screen => Producer::Screen(Capture::start(self.encoder.clone(), None)?),
-                    Source::TestPattern => Producer::TestPattern(Pattern::start(self.encoder.clone())),
+                    Source::TestPattern => Producer::TestPattern(Pattern::start(self.encoder.clone(), None)),
+                    #[cfg(debug_assertions)]
+                    Source::BusyPattern(every) => {
+                        Producer::TestPattern(Pattern::start(self.encoder.clone(), Some(every)))
+                    }
                     #[cfg(debug_assertions)]
                     Source::WindowOf(process) => {
                         Producer::Screen(Capture::start(self.encoder.clone(), Some(process))?)

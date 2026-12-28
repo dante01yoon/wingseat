@@ -28,7 +28,7 @@ jobs:
       - run: node --test scripts/install.test.mjs scripts/next-version.test.mjs
       - name: The options for the benches are not in a release
         run: |
-          for option in --control-only --window-only; do
+          for option in --busy-pattern --control-only --window-only; do
             said=$(target/release/wingseat host $option 1 2>&1) && exit 1
             grep "unknown option $option" <<<"$said"
           done

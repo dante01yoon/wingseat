@@ -30,18 +30,20 @@ const TEXT_SIZES: [f64; 6] = [11.0, 13.0, 16.0, 20.0, 26.0, 34.0];
 pub struct Pattern(Arc<AtomicBool>);
 
 impl Pattern {
-    pub fn start(encoder: Arc<Encoder>) -> Self {
+    /// `busy` adds grainy video, with this long from frame to frame.
+    pub fn start(encoder: Arc<Encoder>, busy: Option<Duration>) -> Self {
         let running = Arc::new(AtomicBool::new(true));
         let flag = running.clone();
         std::thread::spawn(move || {
+            let mut grain = busy.map(|_| Grain::new());
             let mut next = Instant::now();
             while flag.load(Ordering::Relaxed) {
                 let now = HostTime::now();
-                if let Err(error) = draw(now).and_then(|image| encoder.encode(&image, now)) {
+                if let Err(error) = draw(now, grain.as_mut()).and_then(|image| encoder.encode(&image, now)) {
                     eprintln!("test pattern: {error:#}");
                     return;
                 }
-                next += FRAME;
+                next += busy.unwrap_or(FRAME);
                 std::thread::sleep(next.saturating_duration_since(Instant::now()));
             }
         });
@@ -55,7 +57,7 @@ impl Drop for Pattern {
     }
 }
 
-fn draw(now: HostTime) -> Result<CFRetained<CVPixelBuffer>> {
+fn draw(now: HostTime, grain: Option<&mut Grain>) -> Result<CFRetained<CVPixelBuffer>> {
     let image = new_image()?;
     unsafe {
         let status = CVPixelBufferLockBaseAddress(&image, CVPixelBufferLockFlags(0));
@@ -72,10 +74,51 @@ fn draw(now: HostTime) -> Result<CFRetained<CVPixelBuffer>> {
         if let Some(context) = &context {
             paint(context, now);
         }
+        if let Some(grain) = grain {
+            let row = CVPixelBufferGetBytesPerRow(&image);
+            let base = CVPixelBufferGetBaseAddress(&image).cast::<u8>();
+            // SAFETY: the buffer is locked, has `SIZE.1` rows of `row` bytes, and nothing else uses it.
+            grain.paint(std::slice::from_raw_parts_mut(base, row * SIZE.1), row);
+        }
         CVPixelBufferUnlockBaseAddress(&image, CVPixelBufferLockFlags(0));
         context.context("no bitmap context")?;
     }
     Ok(image)
+}
+
+/// Something like a grainy film of 1280x720 in the lower right: new noise in every frame.
+struct Grain {
+    pixels: Vec<u8>,
+    random: u64,
+}
+
+impl Grain {
+    const SIZE: (usize, usize) = (1280, 720);
+
+    fn new() -> Self {
+        let mut grain = Self { pixels: Vec::new(), random: 1 };
+        let gray = |random: u64| (96 + random % 64) as u8;
+        // Twice as much as is shown, so that each frame can start somewhere else.
+        grain.pixels = (0..Self::SIZE.0 * Self::SIZE.1 * 2).flat_map(|_| [gray(grain.next()); 4]).collect();
+        grain
+    }
+
+    /// Xorshift. The same numbers in every run.
+    fn next(&mut self) -> u64 {
+        self.random ^= self.random << 13;
+        self.random ^= self.random >> 7;
+        self.random ^= self.random << 17;
+        self.random >> 32
+    }
+
+    fn paint(&mut self, image: &mut [u8], row: usize) {
+        let width = Self::SIZE.0 * 4;
+        let start = self.next() as usize % (self.pixels.len() / 8) * 4;
+        let rows = image.chunks_exact_mut(row).skip(SIZE.1 - Self::SIZE.1);
+        for (to, from) in rows.zip(self.pixels[start..].chunks_exact(width)) {
+            to[(SIZE.0 * 4 - width)..SIZE.0 * 4].copy_from_slice(from);
+        }
+    }
 }
 
 fn paint(context: &CGContext, now: HostTime) {

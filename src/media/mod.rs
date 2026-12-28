@@ -37,6 +37,10 @@ pub enum Source {
     /// A synthetic 1080p60 picture with a machine-readable timecode. Needs no permission and
     /// contains nothing private, so tests and measurements use it.
     TestPattern,
+    /// The same with grainy video in it, which takes all the bitrate it can get, and this long from
+    /// frame to frame. For `bench/link.mjs`. Not in a release build.
+    #[cfg(debug_assertions)]
+    BusyPattern(std::time::Duration),
     /// The window of one process, for filming the demo. Not in a release build.
     #[cfg(debug_assertions)]
     WindowOf(i32),
