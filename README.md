@@ -281,6 +281,7 @@ node bench/agents.mjs            # real Claude Code and Codex: allow, deny, stop
 node bench/phone.mjs             # touch, typing, layout, two-tap approval, reconnecting, in a pretend iPhone
 node bench/ios.mjs               # the same and more in Safari in the iOS Simulator, with real touches and keyboards
 node bench/away.mjs              # a phone that loses its connection while a request waits; --too-long takes two minutes
+node bench/away-remote.mjs       # the same over Tailscale, with a frozen browser on another Mac
 node bench/reload.mjs            # what a reload does; --view on another device
 node bench/mutants.mjs           # breaks the gate and the viewer checks in 59 ways; a test must notice each
 node bench/approval.mjs          # how fast a request arrives and a pause takes hold

@@ -40,6 +40,12 @@ ScreenCaptureKit stamps a frame with the time the Mac's own display will show it
 
 On a real iPhone, in Safari over Tailscale, two sessions ran at `3339626`. The first paired from the link and showed the test pattern. After the page had gone to the background, the host ended the connection and denied the 20 requests that followed, because nobody was watching. In the second, on 2026-12-23, the user allowed one real request, and the page came back without a new link after its connection had dropped. We do not know whether a lock or a reload dropped it. The user found the controls of that build uncomfortable. The controls since then have not been on a real phone.
 
+## Away and back over Tailscale
+
+`bench/away-remote.mjs`, with v0.2.0 on a Mac Studio and headless Chrome on the MacBook Air. Each round asked once, stopped every process of the browser for 19 to 86 s, and asked again 14 s after the first time. In all 20 rounds the host counted the browser as gone and held both requests. Both were on the page 1.6 to 2.6 s after the browser went on. The Allow and the Deny given then each reached the right request. After that the browser stayed away for 140 s: the request was denied 120.3 s after it was asked, and nothing was left to allow.
+
+A stopped browser keeps its connections open and silent. It does not show what iOS does to a page behind a lock screen, so a real iPhone is still to be tried.
+
 ## Approval and pause
 
 Release build with the test pattern, 200 rounds per run, three runs each. The page ran in headless Chrome 159 at iPhone size. The Air was connected over Tailscale, directly and not through a relay. The table shows the range over the three runs. Reproduce with `bench/approval.mjs`.
