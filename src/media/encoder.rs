@@ -23,6 +23,9 @@ const REPEATS: u32 = 60;
 /// The encoder saves up bitrate while nothing changes, and would spend it on a frame that a slow
 /// network needs seconds for. So the time from frame to frame is never longer than this for it.
 const MAX_STEP_US: u64 = 33_000;
+/// The quantizer that a coarse frame has at least, of 51 at most. At 1 Mbit/s, it makes a keyframe of grainy
+/// video 34 kB instead of 128.
+const COARSE: i32 = 40;
 const START_CODE: [u8; 4] = [0, 0, 0, 1];
 
 pub struct Encoder {
@@ -41,6 +44,7 @@ struct State {
     repeats: u32,
     /// In bits per second.
     bitrate: i64,
+    coarse: bool,
 }
 
 // SAFETY: CoreVideo and VideoToolbox objects may be used from any thread; the mutex serialises us.
@@ -60,7 +64,10 @@ impl Output {
         }
         // The receiver is gone once the viewer leaves. That is not an error.
         let is_full = matches!(self.frames.try_send(frame), Err(TrySendError::Full(_)));
-        self.needs_keyframe.store(is_full, Ordering::Relaxed);
+        // Otherwise it stays as it is: `hold` may have asked for one just now.
+        if is_full || is_keyframe {
+            self.needs_keyframe.store(is_full, Ordering::Relaxed);
+        }
     }
 }
 
@@ -75,6 +82,7 @@ impl Encoder {
             encoder_time: HostTime(0),
             repeats: 0,
             bitrate,
+            coarse: false,
         };
         Self { state: Mutex::new(state) }
     }
@@ -98,9 +106,15 @@ impl Encoder {
     /// still, so waiting for the next frame could leave a viewer on a broken picture.
     pub fn refresh(&self) -> Result<()> {
         let mut state = self.state.lock().unwrap();
-        match state.last_image.clone() {
-            Some(image) => state.encode(&image, HostTime::now(), true),
-            None => Ok(()),
+        let Some(image) = state.last_image.clone() else { return Ok(()) };
+        state.repeats = REPEATS;
+        state.encode(&image, HostTime::now(), true)
+    }
+
+    /// Drops every frame until the next [`refresh`](Self::refresh).
+    pub fn hold(&self) {
+        if let Some(output) = &self.state.lock().unwrap().output {
+            output.needs_keyframe.store(true, Ordering::Relaxed);
         }
     }
 
@@ -109,6 +123,20 @@ impl Encoder {
         let mut state = self.state.lock().unwrap();
         state.bitrate = bitrate;
         state.session.as_ref().map_or(Ok(()), |session| session.set_bitrate(bitrate))
+    }
+
+    /// Less detail than the bitrate allows, from the next frame on. Left to itself, the encoder makes a
+    /// keyframe that a slow network needs a second for.
+    pub fn set_coarse(&self, coarse: bool) {
+        let mut state = self.state.lock().unwrap();
+        if state.coarse != coarse
+            && let Some(session) = &state.session
+        {
+            let qp = CFNumber::new_i32(if coarse { COARSE } else { 0 });
+            // Without it the picture only takes longer to come back.
+            let _ = session.set(unsafe { kVTCompressionPropertyKey_MinAllowedFrameQP }, &qp);
+            state.coarse = coarse;
+        }
     }
 
     /// Whether frames were dropped because nobody took them. [`refresh`](Self::refresh) recovers.
@@ -323,6 +351,21 @@ mod tests {
         send(5, true);
         send(6, false);
         assert_eq!([take(), take()], [Some(5), Some(6)]);
+    }
+
+    #[test]
+    fn a_held_encoder_sends_nothing_before_the_next_keyframe() {
+        let (frames, mut received) = tokio::sync::mpsc::channel(3);
+        let encoder = Encoder::new(frames, 1);
+        let output = encoder.state.lock().unwrap().output.clone().unwrap();
+        let send = |n, is_keyframe| {
+            output.send(EncodedFrame { data: vec![n], captured_at: HostTime(0) }, is_keyframe)
+        };
+        encoder.hold();
+        send(1, false);
+        send(2, true);
+        send(3, false);
+        assert_eq!([(); 3].map(|()| received.try_recv().ok().map(|f| f.data[0])), [Some(2), Some(3), None]);
     }
 
     #[test]
