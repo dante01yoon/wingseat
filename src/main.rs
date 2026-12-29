@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail, ensure};
 use wingseat::gate::Vendor;
 use wingseat::host::{Config, Host};
 use wingseat::input::{Injector, InputSink, uses_of_this_mac};
-use wingseat::media::Source;
+use wingseat::media::{self, Source};
 use wingseat::{agent, doctor, hook, launch, qr};
 
 const USAGE: &str = "\
@@ -43,6 +43,12 @@ const _: () = assert!(PATIENCE.as_secs() < hook::GIVE_UP.as_secs());
 fn main() -> Result<ExitCode> {
     let mut args = std::env::args().skip(1).peekable();
     let command = args.next();
+    // Only for the host itself, see src/media/display.rs.
+    if command.as_deref() == Some("display-scale") {
+        let id = args.next().context("display-scale needs a display")?.parse()?;
+        println!("{}", media::scale(id).context("no such display")?);
+        return Ok(ExitCode::SUCCESS);
+    }
     let socket = match args.next_if(|arg| arg == "--socket") {
         Some(_) => PathBuf::from(args.next().context("--socket needs a path")?),
         None => agent::default_socket()?,

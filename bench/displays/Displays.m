@@ -1,5 +1,5 @@
 // Extra displays that do not exist, for bench/displays.mjs. Each display, the real one too, is covered by
-// a window of one colour that notes the clicks it gets.
+// a window of one colour that notes the clicks it gets, and how far AppKit scrolled what is in it, in points.
 //
 // CGVirtualDisplay is a private part of CoreGraphics. That is fine here, but not in Wingseat. The displays
 // go away with this process.
@@ -31,10 +31,13 @@
 static NSMutableArray *events;
 static NSMutableDictionary<NSString *, CGVirtualDisplay *> *made;
 static NSMutableArray<NSWindow *> *walls;
+/// How far down the content of a wall starts.
+static const CGFloat START = 20000;
 
 @interface Wall : NSView
 @end
 @implementation Wall
+- (BOOL)isFlipped { return YES; }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event { return YES; }
 - (void)note:(NSEvent *)event as:(NSString *)kind {
     CGPoint at = CGEventGetLocation(event.CGEvent);
@@ -61,8 +64,13 @@ static void cover(void) {
         wall.title = nameOf(id);
         wall.backgroundColor = colors[wall.title];
         wall.level = CGShieldingWindowLevel();
-        wall.contentView = [Wall new];
+        NSScrollView *scroller = [NSScrollView new];
+        scroller.drawsBackground = NO;
+        scroller.verticalScrollElasticity = NSScrollElasticityNone;
+        scroller.documentView = [[Wall alloc] initWithFrame:NSMakeRect(0, 0, screen.frame.size.width, 2 * START)];
+        wall.contentView = scroller;
         [wall setFrame:screen.frame display:YES];
+        [scroller.documentView scrollPoint:NSMakePoint(0, START)];
         [wall orderFrontRegardless];
         [walls addObject:wall];
     }
@@ -119,10 +127,12 @@ static void answer(NSString *problem) {
         [displays addObject:@{ @"name" : nameOf(id), @"x" : @(at.origin.x), @"y" : @(at.origin.y), @"width" : @(at.size.width),
                                @"height" : @(at.size.height), @"scale" : @(screen.backingScaleFactor) }];
     }
+    NSMutableDictionary *scrolled = [NSMutableDictionary new];
+    for (NSWindow *wall in walls) scrolled[wall.title] = @(((NSScrollView *)wall.contentView).documentVisibleRect.origin.y - START);
     CGEventRef now = CGEventCreate(NULL);
     CGPoint cursor = CGEventGetLocation(now);
     CFRelease(now);
-    NSMutableDictionary *state = [@{ @"displays" : displays, @"events" : events, @"cursor" : @[ @(cursor.x), @(cursor.y) ] } mutableCopy];
+    NSMutableDictionary *state = [@{ @"displays" : displays, @"events" : events, @"scrolled" : scrolled, @"cursor" : @[ @(cursor.x), @(cursor.y) ] } mutableCopy];
     if (problem) state[@"problem"] = problem;
     NSData *json = [NSJSONSerialization dataWithJSONObject:state options:0 error:nil];
     printf("%.*s\n", (int)json.length, (char *)json.bytes);

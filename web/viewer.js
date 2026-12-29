@@ -99,6 +99,7 @@ const handlers = {
     if (picture !== latest) return;
     video.accept(sdp);
     watched = display;
+    view.points = display?.width;
     if (display) chooser.value = wanted = display.id;
   },
   pong: (message) => video.syncClock(message),
