@@ -13,6 +13,8 @@ export class View {
   #view = WHOLE;
   /** @type {[number, number]} fractions of the Mac's screen */
   at = [0.5, 0.5];
+  /** How wide the Mac's display is in points. A Retina one has more pixels. @type {number | undefined} */
+  points;
   /** What to return to after typing. */
   #before = null;
 
@@ -54,10 +56,10 @@ export class View {
     return nearestPoint(this.#video.getBoundingClientRect(), this.#size(), point);
   }
 
-  /** Mac pixels for each px of the page. */
+  /** Points of the Mac for each px of the page. macOS scrolls by points. */
   get density() {
     const [, picture] = this.#sizes();
-    return this.#size().width / (picture.width * this.#view.scale);
+    return (this.points ?? this.#size().width) / (picture.width * this.#view.scale);
   }
 
   point(at) {
