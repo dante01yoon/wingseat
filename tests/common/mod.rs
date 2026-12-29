@@ -19,7 +19,7 @@ use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use wingseat::host::{Config, Host};
 use wingseat::input::{InputEvent, InputSink};
-use wingseat::media::Source;
+use wingseat::media::{Display, Source};
 
 pub const WINGSEAT: &str = env!("CARGO_BIN_EXE_wingseat");
 pub const PATIENT: Duration = Duration::from_secs(60);
@@ -30,8 +30,8 @@ const SOON: Duration = Duration::from_secs(5);
 pub struct Recorder(pub Arc<Mutex<Vec<String>>>);
 
 impl InputSink for Recorder {
-    fn send(&mut self, event: InputEvent, _: &dyn Fn() -> bool) {
-        self.0.lock().unwrap().push(format!("{event:?}"));
+    fn send(&mut self, event: InputEvent, on: Option<Display>, _: &dyn Fn() -> bool) {
+        self.0.lock().unwrap().push(format!("{event:?} on {:?}", on.map(|display| display.id)));
     }
     fn release_all(&mut self) {
         self.0.lock().unwrap().push("release".into());
@@ -61,13 +61,22 @@ impl TestHost {
         control: Option<Recorder>,
         local_uses: Option<fn() -> u32>,
     ) -> Self {
+        Self::start_with(patience, control, local_uses, Source::TestPattern).await
+    }
+
+    pub async fn start_with(
+        patience: Duration,
+        control: Option<Recorder>,
+        local_uses: Option<fn() -> u32>,
+        source: Source,
+    ) -> Self {
         let socket = fresh_socket();
         let (tx, links) = mpsc::unbounded_channel();
         let config = Config {
             listen: "127.0.0.1:0".parse().unwrap(),
             socket: socket.clone(),
             patience,
-            source: Source::TestPattern,
+            source,
             control: control.map(|recorder| Box::new(recorder) as Box<dyn InputSink>),
             local_uses,
         };
@@ -199,6 +208,17 @@ impl Viewer {
                 return message;
             }
         }
+    }
+
+    /// Asks for a picture and returns the answer. No video follows, because nobody connects to it.
+    pub async fn show(&mut self, picture: u32, display: Option<u32>) -> Value {
+        let mut rtc = str0m::Rtc::new(std::time::Instant::now());
+        let mut sdp = rtc.sdp_api();
+        sdp.add_media(str0m::media::MediaKind::Video, str0m::media::Direction::RecvOnly, None, None, None);
+        let (offer, _) = sdp.apply().unwrap();
+        let sdp = offer.to_sdp_string();
+        self.send(json!({ "type": "offer", "sdp": sdp, "picture": picture, "display": display })).await;
+        self.until("answer").await
     }
 
     /// Waits until exactly one action is waiting and returns its id.

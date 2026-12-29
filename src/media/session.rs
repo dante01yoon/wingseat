@@ -18,11 +18,11 @@ use tokio::net::UdpSocket;
 use tokio::sync::mpsc::{self, Receiver};
 use tokio::time::MissedTickBehavior;
 
-use super::capture::Capture;
+use super::capture::{Capture, Subject};
 use super::encoder::Encoder;
 use super::network::{self, Network};
 use super::pattern::Pattern;
-use super::{EncodedFrame, HostTime, Source};
+use super::{Display, EncodedFrame, HostTime, Source};
 
 /// Constrained Baseline is the one H.264 profile every WebRTC browser must decode.
 const H264_CONSTRAINED_BASELINE: u32 = 0x42e01f;
@@ -55,6 +55,7 @@ pub struct Session {
     socket: UdpSocket,
     address: SocketAddr,
     source: Source,
+    display: Option<Display>,
     encoder: Arc<Encoder>,
     network: Network,
     frames: Receiver<EncodedFrame>,
@@ -71,7 +72,12 @@ enum Producer {
 
 impl Session {
     /// Accepts the browser's offer. Returns the SDP answer and a session to [`run`](Self::run).
-    pub async fn accept(offer: &str, bind: IpAddr, source: Source) -> Result<(String, Self)> {
+    pub async fn accept(
+        offer: &str,
+        bind: IpAddr,
+        source: Source,
+        display: Option<Display>,
+    ) -> Result<(String, Self)> {
         // Firefox, for one, has no H.264 until it has downloaded a plugin.
         ensure!(offer.contains("H264/90000"), "this browser does not offer H.264");
         let offer = SdpOffer::from_sdp_string(offer).context("bad SDP offer")?;
@@ -96,8 +102,18 @@ impl Session {
         let (output, frames) = mpsc::channel(MAX_WAITING_FRAMES);
         let network = Network::new(FIRST_ESTIMATE.as_f64());
         let encoder = Arc::new(Encoder::new(output, network.bitrate()));
-        let session =
-            Self { rtc, socket, address, source, encoder, network, frames, mid: None, _producer: None };
+        let session = Self {
+            rtc,
+            socket,
+            address,
+            source,
+            display,
+            encoder,
+            network,
+            frames,
+            mid: None,
+            _producer: None,
+        };
         Ok((answer, session))
     }
 
@@ -145,15 +161,22 @@ impl Session {
             Event::MediaAdded(media) => self.mid = Some(media.mid),
             Event::Connected => {
                 self._producer = Some(match self.source {
-                    Source::Screen => Producer::Screen(Capture::start(self.encoder.clone(), None)?),
+                    Source::Screen => {
+                        let subject = Subject::Display(self.display.map(|display| display.id));
+                        // Up to ten seconds if macOS does not answer. Other tasks need this thread.
+                        let start = || Capture::start(self.encoder.clone(), subject);
+                        Producer::Screen(tokio::task::block_in_place(start)?)
+                    }
                     Source::TestPattern => Producer::TestPattern(Pattern::start(self.encoder.clone(), None)),
+                    #[cfg(debug_assertions)]
+                    Source::PatternOn(_) => Producer::TestPattern(Pattern::start(self.encoder.clone(), None)),
                     #[cfg(debug_assertions)]
                     Source::BusyPattern(every) => {
                         Producer::TestPattern(Pattern::start(self.encoder.clone(), Some(every)))
                     }
                     #[cfg(debug_assertions)]
                     Source::WindowOf(process) => {
-                        Producer::Screen(Capture::start(self.encoder.clone(), Some(process))?)
+                        Producer::Screen(Capture::start(self.encoder.clone(), Subject::WindowOf(process))?)
                     }
                 });
             }
@@ -265,7 +288,7 @@ mod tests {
         sdp.add_media(MediaKind::Video, Direction::RecvOnly, None, None, None);
         let (offer, pending) = sdp.apply().unwrap();
         let (answer, mut session) =
-            Session::accept(&offer.to_sdp_string(), HOME, Source::TestPattern).await.unwrap();
+            Session::accept(&offer.to_sdp_string(), HOME, Source::TestPattern, None).await.unwrap();
         assert!(answer.contains("playout-delay"), "or the browser waits before it shows a frame");
         assert!(answer.contains("transport-cc"), "or nothing measures the network");
         let answer = str0m::change::SdpAnswer::from_sdp_string(&answer).unwrap();

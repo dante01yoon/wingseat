@@ -117,6 +117,41 @@ On the Studio's page, which draws at 60 Hz, 0 / 0 did not cost any frames, and t
 
 The six pairs and the table are from builds that differ from the final one only in these waits. Nobody looked at a visible window on the Air.
 
+## Several displays
+
+2026-12-28. **No real second monitor was used, here or below.**
+
+`bench/displays.mjs` has macOS add virtual displays, which it then captures and clicks on like any other. It passed once, on a virtual Mac of GitHub's with macOS 26, with the page in headless Chrome on the same machine. Each display was clicked in five places, four of them near the corners:
+
+| Display | Place of its corner | Farthest click from its target | One pixel of the page |
+|---|---|---|---|
+| Main, 1920x1080, not Retina | 0, 0 | 1.2 points | 1.5 points |
+| 1512x982, **Retina** | **-1512, -200** | 1.6 points | 1.3 points |
+| 1600x900, not Retina | 100, **-900** | 1.0 points | 1.3 points |
+| The Retina one after a change to 1280x800 | **-1280, -200** | 1.1 points | 1.1 points |
+
+The new picture was there after 573 to 2576 ms. In the same run a drag that was going on during a change ended on the display where it began. A display was unplugged while it was watched and a request waited: the request could still be denied, and the main display came back.
+
+The rest is from a Mac Studio (M4 Max) with one 1920x1080 display that is not Retina. Where it says "made up", the host was told about displays that do not exist, drew a test pattern for each, and passed the clicks to a test instead of to macOS.
+
+| | Result |
+|---|---|
+| Another display, made up, page on a MacBook Air over Wi-Fi, 20 times | 136 to 374 ms until the new picture |
+| The real display again, on the same Mac, 6 times | 166 to 550 ms |
+| The displays stay on during that | in all 180 samples |
+| And may sleep after the viewer has gone | within 11.5 s |
+
+With one display the video path should be what it was. We compared it with v0.2.1 over the same Wi-Fi, in three pairs of runs of 8 seconds, taking turns, with the test pattern and headless Chrome:
+
+| | v0.2.1 | Now |
+|---|---|---|
+| Shown | 24.9 to 25.5 fps | 20.9 to 25.1 fps |
+| Decoded | 60 fps | 60 fps |
+| Age of the picture, p50 | 40 to 42 ms | 30 to 37 ms |
+| Age of the picture, p95 | 90 to 93 ms | 96 to 103 ms |
+
+That is no clear difference: one number is better, one worse, and three short runs cannot tell.
+
 ## Reload
 
 `bench/reload.mjs` in headless Chrome 159 on the MacBook Air, over Tailscale. Five reloads, each followed by a check for a picture, took 166 to 418 ms from the start of the reload until the page was watching again. This is a check that it works, with too few samples for a percentile. A tab whose process was killed came back too, which is the closest we have to a phone that discards a tab. That was commit `01b3919`. The same check passed again at `3339626`, with reloads of 178 to 440 ms, including Ctrl-\ in the host's terminal.
@@ -193,7 +228,7 @@ More picture also means less of the Mac at a time: it now starts filled instead 
 
 ## The phone page in the iOS Simulator
 
-**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived. With the bitrate that [follows the network](#wi-fi), all 24 passed again on 2026-12-28.
+**These are results from a simulator, not from a phone.** `bench/ios.mjs` runs the page in Mobile Safari in an iPhone 17 Pro with iOS 26.5, against the real host and the real hook. XCTest puts one or two fingers on the glass and on the Korean and English on-screen keyboards. On the Mac, a test app with a text view, a list and files to drag reports what arrived. With the bitrate that [follows the network](#wi-fi), all 25 passed on 2026-12-28, the last of them with displays that the test makes up.
 
 | What | Pointer | Touch |
 |---|---|---|

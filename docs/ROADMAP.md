@@ -29,7 +29,7 @@ Today the promise breaks here. You have to look at the page to learn that someth
 |---|---|---|
 | Nobody has measured the controls on a real iPhone | Run the five tasks in the [scorecard](SCORECARD.md), then fix what fails | Its bar: 9 of 10 right, within the time |
 | The picture was a fixed 12 Mbit/s. TailRemote and RustDesk adapt | Built: it [follows the network's estimate](DESIGN.md#media). [Measured](MEASUREMENTS.md#a-slow-link) on a simulated link: 92 to 93 ms, p95, and no pause over 0.1 s. On a real Wi-Fi it is as smooth as before. Still to do: a real mobile network, lost packets, and a network that suddenly gets much slower | On a 3 Mbit/s link with 80 ms delay, the picture keeps moving and a tap is acted on within 300 ms, p95 |
-| Only the main display | Choose a display from the phone | Clicks land where they should on every display, Retina or not |
+| Only the main display | Built: [choose a display](DESIGN.md#more-than-one-display) on the page. [Measured](MEASUREMENTS.md#several-displays) with virtual displays, one of them Retina. Still to do: real second monitors | Clicks land where they should on every display, Retina or not |
 
 ## 4. A stricter yes
 

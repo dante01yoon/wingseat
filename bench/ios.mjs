@@ -13,11 +13,11 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, readdirSync } from "node:fs";
+import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -81,7 +81,13 @@ const mac = async (command = "state") => {
   return JSON.parse((await targetSays.next()).value);
 };
 const socket = join(tmpdir(), `wingseat-ios-${process.pid}`, "agent.sock");
-const host = start(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--test-pattern", "--control-only", target.pid], ["ignore", "pipe", "ignore"]);
+mkdirSync(dirname(socket), { mode: 0o700 });
+const displays = join(dirname(socket), "displays");
+/** Its number, left, top, width and height. The target app fills the first one. */
+const [MAIN, LEFT] = [[1, 0, 0, SCREEN.width, SCREEN.height], [2, -1512, -200, 1512, 982]];
+const plug = (...all) => writeFileSync(displays, all.map((numbers) => numbers.join(" ")).join("\n"));
+plug(MAIN);
+const host = start(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--pattern-displays", displays, "--control-only", target.pid], ["ignore", "pipe", "ignore"]);
 let link;
 createInterface({ input: host.stdout }).on("line", (line) => (link = new URL(line.slice(line.indexOf("http://")))));
 const DENIED = "Blocked by Wingseat. The human denied this action.";
@@ -579,6 +585,34 @@ scenario("Stop works over the open Session", async () => {
   assert.ok(await find("Stop"), "handing back forgets the first tap");
   assert.equal(await read, "ran");
   assert.equal(host.exitCode, null);
+});
+
+scenario("choose another display, lose it, and click on each", async () => {
+  await drive();
+  const tapsAt = async () => {
+    await mac("forget");
+    await tap(palm);
+    await sleep(700);
+    return mac();
+  };
+  assert.equal(await find("Display to watch"), null, "one display, no choice");
+  plug(MAIN, LEFT);
+  await shows("Display to watch");
+  await shot("displays");
+  await press("Display to watch");
+  await sleep(1000);
+  await shot("displays-open");
+  await press("2: 1512 × 982");
+  await picture();
+  await aim([-756, 291], 3);
+  const [press2] = (await tapsAt()).log;
+  assert.ok(Math.hypot(press2.x + 756, press2.y - 291) < 5, `on the display to the left: ${press2.x}, ${press2.y}`);
+  plug(MAIN);
+  await until("no choice again", async () => !(await find("Display to watch")));
+  await picture();
+  await aim([960, 540], 3);
+  const [press1] = (await tapsAt()).log;
+  assert.ok(Math.hypot(press1.x - 960, press1.y - 540) < 5, `on the main display: ${press1.x}, ${press1.y}`);
 });
 
 /** Stops the page's process, as iOS does with a page nobody sees. The simulator lets it run on. */

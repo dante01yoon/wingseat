@@ -21,7 +21,7 @@ The host does not start the agent. macOS would then give the agent the host's Sc
 
 When the viewer leaves, the gate goes from `Watched` to `Away`, which has no place for an allowed call. Coming back makes a new `Watched`, and gives each waiting call a new number to answer with. See [Holding what waits](#holding-what-waits).
 
-`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 38 ways, one at a time, and the test notices each one. It does the same with 21 ways to break the checks on who may act and see, for the unit tests.
+`tests/random.rs` checks the gate against a second description of the same rules. The gate keeps state. The model keeps only the history and reads it from the start for every call, so the two are unlikely to share a mistake. `bench/mutants.mjs` breaks the gate in 38 ways, one at a time, and the test notices each one. It does the same with 25 ways to break the checks on who may act and see, for the unit tests.
 
 ## Why a PreToolUse command hook
 
@@ -137,7 +137,7 @@ A Mac that falls asleep takes the agent, the host and the network with it. So th
 - **macOS lets go when the host's process ends**, also after a crash. There is no setting to put back.
 - **The host holds it, not the launcher.** Ctrl-Z suspends the launcher, which would then keep the Mac awake after Stop. An agent that you suspend or leave idle does keep the Mac awake until it ends.
 - **It prevents idle sleep only.** Apple's `IOPMLib.h` says that the system "may still sleep for lid close, Apple menu, low battery, or other sleep reasons".
-- **The display may turn off, except while someone watches the screen.** Asking and allowing need no display. The picture does: Apple's `SCStream.h` says that no new frame is generated when "the display has gone blank", so the last one would stand still and look live. A second assertion therefore lasts exactly as long as the capture. Holding it for as long as the agent runs would leave the screen lit, and perhaps unlocked, with nobody watching.
+- **The display may turn off, except while someone watches the screen.** Asking and allowing need no display. The picture does: Apple's `SCStream.h` says that no new frame is generated when "the display has gone blank", so the last one would stand still and look live. A second assertion therefore lasts as long as the capture, and ten seconds more if the picture ends or changes while the viewer stays. Holding it for as long as the agent runs would leave the screen lit, and perhaps unlocked, with nobody watching.
 
 ## Phone
 
@@ -195,6 +195,19 @@ A company's device management may be stricter. We tried one Mac.
   - **The browser is told to wait 10 to 40 ms at most**, with the [playout delay](https://webrtc.googlesource.com/src/+/refs/heads/main/docs/native-code/rtp-hdrext/playout-delay/README.md) extension. We had set 0 from the start but never offered the extension, so it was not sent. When it was, Chrome showed [fewer frames](MEASUREMENTS.md#wi-fi) on a page that draws slowly.
 - **Control uses the WebSocket**, not a WebRTC data channel. Approvals then keep working when the video fails, and one check covers one connection. Lost packets can delay a mouse event.
 
+## More than one display
+
+If the Mac has more than one display, a list at the top of the page chooses which one to watch and control. With one display there is no list. Mirrored displays count as one.
+
+- **Another display is another WebRTC connection.** The page closes the old one and asks for a picture of the new display. That takes [a moment](MEASUREMENTS.md#several-displays), but no frame of the old display can arrive late and pass for the new one. Changing the source inside a connection would be quicker, and the page would have to guess which display each frame shows.
+- **The page numbers its pictures, and every click, move and scroll carries the number of the one on the page.** The host accepts it only for the latest picture. So a tap that was on its way, or one on the old picture while the new one is loading, does nothing. A key carries no place and goes where the Mac's own keyboard would go.
+- **The host looks up where the display is for each click.** You can rearrange displays meanwhile. If the display has another size, its picture no longer fits, so the click does nothing until there is a new one.
+- **The page asks again when something changes.** The host looks once a second whether a display came, went or changed. If the one you watch is gone, the main one takes its place. If macOS cannot capture it yet, the page tries once more after two seconds.
+- **Held keys and buttons are let go first**, where they were pressed.
+- **The host does not wait for the old capture to end**, because Stop and the answers to requests come over the same connection. A power assertion of ten seconds spans the change, or a display that only the old capture kept on could turn off.
+- **It is a plain `<select>`.** The phone shows its own picker, and a keyboard and a screen reader can use it. On the phone's side it sits above Stop. With the on-screen keyboard open there is no room for it.
+- **The names are numbers and sizes.** The name of a monitor would need AppKit, one more dependency.
+
 ## Rejected
 
 - **Guessing which shell commands are safe.** `Bash` always asks. A parser that is wrong once is worse than a question.
@@ -203,10 +216,11 @@ A company's device management may be stricter. We tried one Mac.
 
 ## Known limits
 
-- One viewer, the main display, no audio.
+- One viewer, one display at a time, no audio.
 - The phone page [was tested](MEASUREMENTS.md#the-phone-page-in-the-ios-simulator) in the iOS Simulator and in desktop Chrome pretending to be a phone. Its present controls have not been on a real phone. Dictation and emoji have not run on iOS at all.
 - With the phone on its side and its keyboard open, only a strip of the picture and Stop are left, without the key row. Turn the phone upright for shortcuts.
 - A display that is already off is not turned on for a viewer. We have not tried what the page shows then.
 - When the network suddenly gets much slower, the picture [stands still for some seconds](MEASUREMENTS.md#a-slow-link) before it goes on. Where 2 % of the packets get lost, it stutters. The size and the frame rate do not adapt, only the bitrate.
-- Capture stops if the display configuration makes ScreenCaptureKit end the stream. The viewer is told, and gets the picture back by reloading, which on the Mac itself or a LAN address needs a new link.
-- Real input was confirmed on one Mac with a display that is not Retina. Nothing has run on a Retina display.
+- If ScreenCaptureKit ends the stream and no display has changed, the viewer is told and has to reload, which on the Mac itself or a LAN address needs a new link.
+- On a Retina display a finger probably scrolls twice as far as it moves, because the page counts pixels and macOS points. We have not measured it.
+- Real input was confirmed on one Mac with a display that is not Retina. On a Retina display only clicks and a drag were tested, and only on a [virtual one](MEASUREMENTS.md#several-displays).

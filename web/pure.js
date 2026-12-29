@@ -42,6 +42,15 @@ export const heading = ({ vendor, purpose, tool }) =>
     ? `Let ${VENDORS[vendor]} use ${tool} outside its own sandbox?`
     : `Let ${VENDORS[vendor]} use ${tool}?`;
 
+/** What to call the displays, in the host's order. @param {{is_built_in: boolean, width: number, height: number}[]} displays */
+export const displayNames = (displays) =>
+  displays.map(({ is_built_in, width, height }, i) =>
+    `${i + 1}: ${[i === 0 && "main", is_built_in && "built-in", `${width} × ${height}`].filter(Boolean).join(", ")}`);
+
+/** Whether the host still has the display as it was when its picture started. */
+export const isUnchanged = (display, displays) =>
+  displays.some(({ id, width, height }) => id === display.id && width === display.width && height === display.height);
+
 /** What waited while this device was away, or null. @param {{was_held: boolean}[]} asks */
 export function heldNote(asks) {
   const held = asks.filter((ask) => ask.was_held).length;

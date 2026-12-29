@@ -77,12 +77,16 @@ try {
   await page.evaluateOnNewDocument(() => {
     const { send } = WebSocket.prototype;
     WebSocket.prototype.send = function (text) {
+      const { type, picture } = JSON.parse(text);
+      if (type === "offer") window.picture = picture;
       window.say = (...messages) => messages.forEach((message) => send.call(this, JSON.stringify(message)));
       send.call(this, text);
     };
   });
   await page.goto(line.slice(line.indexOf("http://")));
   await page.waitForFunction(() => document.getElementById("state").textContent.match(/Watching|used the Mac/));
+  // Without a picture the Mac takes no clicks.
+  await page.waitForFunction(() => /^\d+ ms$/.test(document.getElementById("latency").textContent));
   await page.evaluate(() => {
     window.turns = [];
     let was = "agent";
@@ -100,8 +104,9 @@ try {
   for (let i = 0; i < OWN_ROUNDS && !BY_HAND; i++) {
     await page.evaluate((i) => {
       const at = [0.5, 0.5 + (i % 2) / 1000];
-      const key = (down) => ({ type: "input", event: { kind: "key", code: "ShiftLeft", down } });
-      window.say({ type: "take_over" }, { type: "input", event: { kind: "move", at } }, key(true), key(false), { type: "input", event: { kind: "scroll", at, dx: 0, dy: 0 } }, { type: "hand_back" });
+      const input = (event) => ({ type: "input", picture: window.picture, event });
+      const key = (down) => input({ kind: "key", code: "ShiftLeft", down });
+      window.say({ type: "take_over" }, input({ kind: "move", at }), key(true), key(false), input({ kind: "scroll", at, dx: 0, dy: 0 }), { type: "hand_back" });
     }, i);
     await sleep(60);
     const seen = await turns();

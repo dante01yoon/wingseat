@@ -22,9 +22,11 @@ export class View {
     this.#video = video;
     this.#pointer = pointer;
     // While typing, the keyboard may just have taken its part of the page.
-    new ResizeObserver(() =>
-      this.#before ? this.startTyping() : this.#show(keepInView(this.#view, ...this.#sizes(), this.at, MARGIN_PX)),
-    ).observe(stage);
+    const fitAgain = () =>
+      this.#before ? this.startTyping() : this.#show(keepInView(this.#view, ...this.#sizes(), this.at, MARGIN_PX));
+    new ResizeObserver(fitAgain).observe(stage);
+    // Another display may have another shape.
+    video.addEventListener("resize", fitAgain);
   }
 
   #sizes() {
