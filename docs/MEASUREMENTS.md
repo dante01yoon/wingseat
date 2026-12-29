@@ -65,7 +65,6 @@ Other links:
 |---|---|---|---|---|
 | 3 Mbit/s, queue of 1000 ms | 1 | 92 ms | 33 / 67 ms | 45 fps |
 | 3 Mbit/s, plain test pattern | 1 | 92 ms | 33 / 50 ms | 47 fps |
-| 10 Mbit/s, then suddenly 1.5 | 3 | 92 to 93 ms | 33 to 50 ms / **3.5 to 5.8 s** | 33 to 44 fps |
 | 3 Mbit/s, 2 % of packets lost | 2 | 92 ms | 183 to 200 ms / **0.7 to 1.2 s** | 18 to 19 fps |
 
 **A screen that stands still.** With `--slides`, the picture changes every 2 s and nothing comes in between. Detail is the mean difference between neighbouring pixels in the grain, just before the next change.
@@ -78,7 +77,53 @@ Other links:
 
 These times include up to 50 ms and more for reading the pixels. The host's CPU went from 0.2 to 1.6 % of a core.
 
-**What this does not show.** TCP bytes are never lost on this link, they only wait. The two directions do not take capacity from each other, as they do on Wi-Fi. Everything in this section ran on one Mac, without a window. The real screen, a mobile network and a real iPhone were not measured with this build. Neither was a link below 1.5 Mbit/s.
+**What this does not show.** TCP bytes are never lost on this link, they only wait. The two directions do not take capacity from each other, as they do on Wi-Fi. Everything in this section ran on one Mac, without a window. The real screen, a mobile network and a real iPhone were not measured with this build. Neither was a steady link below 1.5 Mbit/s.
+
+### A sudden drop
+
+**Simulated too**, with `bench/link.mjs --rate 10 --drop-to 1.5`: the link falls from 10 to 1.5 Mbit/s halfway through. 80 ms in each direction, a queue of 250 ms, grainy video. "Before" is v0.2.3. 2026-12-28, both builds side by side, 60 taps per run.
+
+Where the time went in one freeze of v0.2.3 (times from the drop):
+
+| Time | What happened |
+|---|---|
+| 0.05 s | The queue is full. The host still sends 8 to 10 Mbit/s, and the link drops most of it |
+| 0.3 s | The last picture. The browser lacks packets for all the later ones |
+| 0.7 s | str0m's estimate falls for the first time, from 9.9 to 3.8 Mbit/s. It is below 1.5 at 1.4 s |
+| 3.4 s | Chrome asks for a keyframe. Until then the host sent 60 frames a second that nobody could decode |
+| 3.4 to 4.3 s | The keyframe of about 120 kB is on its way, and some of its packets are lost too |
+| 6.4 s | Chrome asks again |
+
+No frames waited in the host. Now the host pauses at about 0.6 s, for 0.25 s, and then sends a small keyframe without being asked.
+
+| Link | Runs of each | | Before | Now |
+|---|---|---|---|---|
+| **10, then 1.5 Mbit/s** | 6 | Longest time between two pictures | 4.0 to 7.0 s | **0.47 to 0.97 s** |
+| | | Picture | 26 to 38 fps | 47 to 54 fps |
+| | | Tap seen, p95 | 3.6 to 6.6 s | 0.37 to 0.54 s |
+| **3 Mbit/s, steady** | 12 | Longest time between two pictures, median / worst | 83 / 783 ms | 50 / 500 ms |
+| | | Tap acted on, p95 | 92 to 95 ms | 92 to 95 ms |
+| | | Age of the picture, p50 / p95, medians | 121 / 185 ms | 118 / 193 ms |
+| | | Picture | 42 to 54 fps | 42 to 55 fps |
+| **3 Mbit/s, 2 % lost** | 6 | Longest time between two pictures | 0.5 to 1.3 s | 0.25 to 0.8 s |
+| | | Picture | 13 to 22 fps | 16 to 21 fps |
+| **No limit, no delay** | 6 | Picture | 45 to 57 fps | 44 to 57 fps |
+| | | Age of the picture, p50 / p95 | 19 to 28 / 29 to 38 ms | 18 to 24 / 27 to 35 ms |
+
+With 2 % loss the runs differ a lot, and nothing in the change is meant for it. We do not count that as a gain.
+
+Other drops from 10 Mbit/s, three runs of each build. The number is the longest time between two pictures:
+
+| Then | Delay | Queue | Before | Now |
+|---|---|---|---|---|
+| 5 Mbit/s | 20 ms | 250 ms | 0.7 to 3.1 s | 0.05 to 0.33 s |
+| 3 Mbit/s | 80 ms | 250 ms | 3.4 to 3.6 s | 0.7 to 0.8 s |
+| 1 Mbit/s | 30 ms | 100 ms | 3.6 to 3.8 s | 0.7 to 0.9 s |
+| 1.5 Mbit/s | 80 ms | 1000 ms | 3.9 to 5.7 s | **1.02 to 1.05 s** |
+
+- **Earlier figures were too low.** This page used to say 3.5 to 5.8 s. The bench did not count a freeze that was still going on when the run ended. Now it does.
+- **An earlier state of this change made the steady link worse.** str0m's first probes overflow a link of 3 Mbit/s, so in half of the runs the picture started over within 1.3 s. Those pictures were about 15 ms older at p50 for the rest of the run. Now the first three seconds do not count.
+- **Steady 3 Mbit/s still has a rare pause** of 0.4 to 0.8 s, in both builds. In the one we traced, str0m had measured more than the link carries.
 
 ## Wi-Fi
 
@@ -116,6 +161,25 @@ An earlier state of this branch did worse than v0.2.0 on this network, for two r
 On the Studio's page, which draws at 60 Hz, 0 / 0 did not cost any frames, and the picture was 11 to 14 ms old on a link without a limit. We chose the value that loses no frames on either.
 
 The six pairs and the table are from builds that differ from the final one only in these waits. Nobody looked at a visible window on the Air.
+
+**After the change for [a sudden drop](#a-sudden-drop)**, the same check again: v0.2.3 and the new build in turn, eight pairs of runs of 10 s for each picture, 2026-12-28.
+
+| | v0.2.3 | Now |
+|---|---|---|
+| **Grainy video** | | |
+| Frames that arrived and were decoded | 62 to 63 a second | 62 to 63 a second |
+| Frames shown | 23.5 to 27.1 fps | 23.9 to 28.5 fps |
+| Age of the picture, p50 | 28 to 47 ms | 32 to 49 ms |
+| Age of the picture, p95 | 95 to 115 ms | 92 to 109 ms |
+| Longest pause | 122 to 214 ms | 126 to 182 ms |
+| Bitrate | 12 Mbit/s | 12 Mbit/s, in one run 9.9 |
+| **Plain test pattern** | | |
+| Frames that arrived and were decoded | 60 to 61 a second | 60 a second |
+| Frames shown | 22.7 to 25.2 fps | 22.1 to 27.4 fps |
+| Age of the picture, p50 | 31 to 44 ms | 30 to 40 ms |
+| Age of the picture, p95 | 85 to 98 ms | 84 to 102 ms |
+
+In three more runs of 40 s with a log, the picture never started over. No packet was lost and the longest round trip was 131 ms. So this shows that a good Wi-Fi is left alone, not what happens on a bad one. A real network that suddenly gets slower was not measured.
 
 ## Several displays
 

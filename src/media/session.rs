@@ -58,6 +58,8 @@ pub struct Session {
     display: Option<Display>,
     encoder: Arc<Encoder>,
     network: Network,
+    /// No frames until then, so that a queue in the network can empty.
+    paused_until: Option<Instant>,
     frames: Receiver<EncodedFrame>,
     mid: Option<Mid>,
     /// Frames flow for as long as this is held.
@@ -110,6 +112,7 @@ impl Session {
             display,
             encoder,
             network,
+            paused_until: None,
             frames,
             mid: None,
             _producer: None,
@@ -143,8 +146,16 @@ impl Session {
                 frame = self.frames.recv() => {
                     self.send(frame.context("the Mac stopped capturing")?)?;
                     if self.frames.is_empty() && self.encoder.is_behind() {
-                        self.encoder.refresh()?;
+                        self.refresh()?;
                     }
+                }
+                _ = until(self.paused_until.unwrap_or(deadline)), if self.paused_until.is_some() => {
+                    self.paused_until = None;
+                    let estimate = Bitrate::bps(self.network.restart() as u64);
+                    self.rtc.bwe().reset(estimate);
+                    self.rtc.bwe().set_bitrate(Bitrate::ZERO, estimate);
+                    self.follow_network()?;
+                    self.refresh()?;
                 }
                 _ = still.tick() => {
                     self.encoder.repeat(HostTime(HostTime::now().0 - STILL.as_micros() as u64))?;
@@ -180,7 +191,7 @@ impl Session {
                     }
                 });
             }
-            Event::KeyframeRequest(_) => self.encoder.refresh()?,
+            Event::KeyframeRequest(_) => self.refresh()?,
             Event::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => {
                 // str0m probes for twice what we want. On a slow network that has to stay a small burst.
                 // The first event only repeats what we start from, before the first probe.
@@ -191,7 +202,11 @@ impl Session {
                 self.follow_network()?;
             }
             Event::PeerStats(PeerStats { rtt: Some(trip), egress_loss_fraction, .. }) => {
-                self.network.measured(trip, egress_loss_fraction.unwrap_or(0.0));
+                if let Some(pause) = self.network.measured(trip, egress_loss_fraction.unwrap_or(0.0)) {
+                    self.encoder.hold();
+                    self.forget_sent();
+                    self.paused_until = Some(Instant::now() + pause);
+                }
                 self.follow_network()?;
             }
             Event::IceConnectionStateChange(IceConnectionState::Disconnected) => {
@@ -202,12 +217,28 @@ impl Session {
         Ok(())
     }
 
+    /// A pause ends with a keyframe anyway.
+    fn refresh(&self) -> Result<()> {
+        if self.paused_until.is_some() { Ok(()) } else { self.encoder.refresh() }
+    }
+
+    /// Nothing sent so far is worth a repair any more. The browser would still ask, for seconds.
+    fn forget_sent(&mut self) {
+        if let Some(mid) = self.mid
+            && let Some(video) = self.rtc.direct_api().stream_tx_by_mid(mid, None)
+        {
+            // The same as str0m's own.
+            video.set_rtx_cache(2000, Duration::from_secs(3), Some(0.15));
+        }
+    }
+
     fn follow_network(&mut self) -> Result<()> {
         if let Some(mid) = self.mid
             && let Some(video) = self.rtc.direct_api().stream_tx_by_mid(mid, None)
         {
             video.set_unpaced(!self.network.is_estimate_believed());
         }
+        self.encoder.set_coarse(self.network.is_restarting());
         self.encoder.set_bitrate(self.network.bitrate())
     }
 
