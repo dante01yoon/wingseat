@@ -323,7 +323,8 @@ try {
   // The first picture taken after the Mac had the tap: the first that could show what it did.
   const seen = taps.map((at, i) => (shown.find((frame) => frame.at + toHost - frame.age >= arrived[i])?.at ?? Infinity) - at);
   const during = shown.filter(({ at }) => at <= after.at);
-  const gaps = during.slice(1).map(({ at }, i) => at - during[i].at);
+  // The last one may not have ended yet.
+  const gaps = during.map(({ at }, i) => (during[i + 1]?.at ?? after.at) - at);
   const summary = (values) => {
     const at = (fraction) => (values.length && Number.isFinite(percentile(values, fraction)) ? Math.round(percentile(values, fraction)) : "never");
     return { p50: at(0.5), p95: at(0.95), max: at(1) };
