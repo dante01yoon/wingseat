@@ -132,6 +132,20 @@ The six pairs and the table are from builds that differ from the final one only 
 
 The new picture was there after 573 to 2576 ms. In the same run a drag that was going on during a change ended on the display where it began. A display was unplugged while it was watched and a request waited: the request could still be denied, and the main display came back.
 
+**Scrolling.** The same script swipes up by 300 px on the page, lets the finger rest, and reads how far a scroll view of AppKit's moved on that display. "Before" is v0.2.2. One run each, on GitHub's virtual Macs:
+
+| Display | Video before | Swipe before, in px of the page | Video now | Swipe now |
+|---|---|---|---|---|
+| 1512x982, Retina, there before Wingseat started | 3024x1964 | **599.8** | 3024x1964 | 300.3 |
+| 2048x1152, Retina, there before Wingseat started | 3840x2160 | **562.5** | 3840x2160 | 300.0 |
+| 1512x982, Retina, connected later | **1512x982** | 300.3 | 3024x1964 | 300.3 |
+| 1280x800, Retina, connected later | **1280x800** | 300.2 | 2560x1600 | 300.2 |
+| 2048x1152, Retina, connected later | **2048x1152** | 300.0 | 3840x2160 | 300.0 |
+| 1920x1080, not Retina | 1920x1080 | 300.0 | 1920x1080 | 300.0 |
+| 1600x900, not Retina, connected later | 1600x900 | 300.0 | 1600x900 | 300.0 |
+
+A mouse wheel turned by 300 px moved the content 300 points on each of them, before and now. We did not measure how far the content glides after a quick swipe, two fingers in Pointer mode, or a page that is zoomed in.
+
 The rest is from a Mac Studio (M4 Max) with one 1920x1080 display that is not Retina. Where it says "made up", the host was told about displays that do not exist, drew a test pattern for each, and passed the clicks to a test instead of to macOS.
 
 | | Result |
