@@ -46,19 +46,24 @@ const mac = async (command = "state") => {
   return state;
 };
 const socket = join(folder, "agent.sock");
-const host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--control"], { stdio: ["ignore", "pipe", "inherit"] });
-const [line] = await once(createInterface({ input: host.stdout }), "line");
 const browser = await puppeteer.launch({ executablePath: CHROME, headless: true });
-
-try {
-  await sleep(1000);
-  const page = await browser.newPage();
+let host, page;
+/** Starts Wingseat and opens its page. */
+const start = async () => {
+  host = spawn(WINGSEAT, ["host", "--socket", socket, "--listen", "127.0.0.1:0", "--control"], { stdio: ["ignore", "pipe", "inherit"] });
+  const [line] = await once(createInterface({ input: host.stdout }), "line");
+  page = await browser.newPage();
   page.on("pageerror", (error) => {
     console.error("page error:", error.message);
     process.exitCode = 1;
   });
   await page.setViewport({ width: 1280, height: 800 });
   await page.goto(line.slice(line.indexOf("http://")));
+};
+
+try {
+  await sleep(1000);
+  await start();
   const text = (id) => page.$eval(`#${id}`, (element) => element.textContent);
   /** The colour of the picture: which display it shows. Not in the middle, where macOS puts its own questions. */
   let pixel;
@@ -133,6 +138,51 @@ try {
     assert.ok(worst <= limit, `${name}: ${worst} points beside it`);
     console.log(`ok  5 clicks on "${name}" at ${left},${top}, ${width}x${height} @${scale}x, at most ${worst.toFixed(1)} points beside it (a pixel of the page is ${(limit - 1).toFixed(1)})`);
   };
+  /** Slides one finger up by this many px of the page, and lets it rest, or the content would glide on. */
+  const swipe = async ([x, y], distance) => {
+    const cdp = await page.createCDPSession();
+    const finger = (type, up) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y: y - up }] });
+    await finger("touchStart", 0);
+    for (let up = 10; up <= distance; up += 10) {
+      await finger("touchMove", up);
+      await sleep(16);
+    }
+    await sleep(200);
+    await finger("touchEnd");
+  };
+  /** How many points the content of a display moved. */
+  const scrolledBy = async (name, act) => {
+    const { [name]: before } = (await mac()).scrolled;
+    await act();
+    let last = before;
+    return until(`${name} to scroll and stop`, async () => {
+      await sleep(300);
+      const { [name]: now } = (await mac()).scrolled;
+      const hasStopped = now !== before && now === last;
+      last = now;
+      return hasStopped && now - before;
+    });
+  };
+  const wrong = [];
+  /** A swipe takes the content along with the finger. A wheel moves it as many points as the browser's own page would move px. */
+  const checkScrolls = async (name, now = displays) => {
+    const { width, height, scale } = now.find((display) => display.name === name);
+    const { at, video } = await place(0.5, 0.75);
+    const { at: [from] } = await place(0, 0), { at: [to] } = await place(1, 0);
+    const shown = (to - from) / width;
+    const swiped = await scrolledBy(name, () => swipe(at, 300));
+    await page.mouse.move(...at);
+    const wheeled = await scrolledBy(name, () => page.mouse.wheel({ deltaY: 300 }));
+    const onPage = swiped * shown;
+    // H.264 allows for no more than 3840, see src/media/capture.rs.
+    const pixels = Math.min(width * scale, 3840);
+    const isRight = Math.abs(onPage - 300) <= 2 && Math.abs(wheeled - 300) <= 1 && video[0] === pixels;
+    if (!isRight) wrong.push(`${name} ${width}x${height} @${scale}x`);
+    console.log(`${isRight ? "ok " : "BAD"} scrolls on "${name}", ${width}x${height} @${scale}x, video ${video.join("x")}: a swipe of 300 px moved the content ${swiped} points, which are ${onPage.toFixed(1)} px of the page. A wheel by 300 moved it ${wheeled} points`);
+  };
+  // Swipes scroll in Touch mode. The mouse does the same in both.
+  const useTouch = () => page.$eval("#direct", (button) => button.click());
+  await useTouch();
   const times = [];
   for (const name of ["left", "above", "main", "left"]) {
     const started = Date.now();
@@ -140,6 +190,7 @@ try {
     await shows(name);
     times.push(Date.now() - started);
     await checkClicks(name);
+    await checkScrolls(name);
     await shot(name);
   }
   console.log(`    ${times.join(", ")} ms to the picture of another display`);
@@ -181,15 +232,40 @@ try {
   await checkClicks("main", (await mac()).displays);
   console.log("ok  unplugged while watched: the request was denied, and the main display is back");
 
-  // Another resolution.
+  // Other resolutions. The video of the second one is smaller than the display.
   await choose("left");
   await shows("left");
-  const resized = await mac("size left 1280 800 2");
-  assert.equal(resized.displays.find(({ name }) => name === "left").width, 1280);
-  await until("the new size", async () => (await names()).some(({ name }) => name.includes("1280 × 800")));
-  await shows("left");
-  await checkClicks("left", resized.displays);
-  console.log("ok  another resolution while watched");
+  for (const [width, height] of [[1280, 800], [2048, 1152]]) {
+    const resized = await mac(`size left ${width} ${height} 2`);
+    assert.equal(resized.displays.find(({ name }) => name === "left").width, width);
+    await until("the new size", async () => (await names()).some(({ name }) => name.includes(`${width} × ${height}`)));
+    await shows("left");
+    await checkClicks("left", resized.displays);
+    await checkScrolls("left", resized.displays);
+    console.log(`ok  another resolution while watched: ${width}x${height}`);
+  }
+
+  // As on a MacBook, whose own display is there before Wingseat is.
+  for (const [width, height] of [[1512, 982], [2048, 1152]]) {
+    const { displays: now } = await mac(`size left ${width} ${height} 2`);
+    const ended = once(host, "close");
+    host.kill();
+    await ended;
+    await page.close();
+    await start();
+    await shows("main");
+    await page.click("#turn");
+    await page.waitForSelector("body.driving");
+    await useTouch();
+    const { value } = (await names()).find(({ name }) => name.includes(`${width} × ${height}`));
+    await page.select("#displays", value);
+    await shows("left");
+    await checkClicks("left", now);
+    await checkScrolls("left", now);
+    console.log(`ok  a display that was there first: ${width}x${height}`);
+  }
+  // Only now, so that one run measures them all.
+  assert.deepEqual(wrong, [], "scrolled too far or not far enough, or a picture without all of its pixels");
 } finally {
   await browser.close();
   host.kill();
