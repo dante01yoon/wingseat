@@ -7,7 +7,7 @@ mod network;
 mod pattern;
 mod session;
 
-pub use display::{Display, DisplayId};
+pub use display::{Display, DisplayId, scale};
 pub use session::Session;
 
 use objc2_core_media::{CMClock, CMTime};

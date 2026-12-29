@@ -1,5 +1,7 @@
 //! Which displays this Mac has, and where they are.
 
+use std::process::Command;
+
 use objc2_core_foundation::CGRect;
 use objc2_core_graphics::*;
 use serde::Serialize;
@@ -45,6 +47,25 @@ impl Display {
         let is_same = |now: &&Self| (now.id, now.width, now.height) == (self.id, self.width, self.height);
         now.iter().find(is_same).copied()
     }
+}
+
+/// Pixels for each point. `None` if macOS does not tell this process.
+pub fn scale(id: DisplayId) -> Option<f64> {
+    let mode = CGDisplayCopyDisplayMode(id);
+    let points = CGDisplayMode::width(mode.as_deref());
+    (points > 0).then(|| CGDisplayMode::pixel_width(mode.as_deref()) as f64 / points as f64)
+}
+
+/// macOS has no mode for a display that was connected after this process first looked, and ScreenCaptureKit
+/// then takes it for one that is not Retina. A new process is told, so this asks one. `None` if there is no
+/// need to, or no answer.
+pub(super) fn scale_if_new(id: DisplayId) -> Option<f64> {
+    if scale(id).is_some() {
+        return None;
+    }
+    let output =
+        Command::new(std::env::current_exe().ok()?).args(["display-scale", &id.to_string()]).output().ok()?;
+    String::from_utf8(output.stdout).ok()?.trim().parse().ok()
 }
 
 /// The displays with a picture of their own, the main one first. One that sleeps is still there: the

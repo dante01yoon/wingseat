@@ -44,14 +44,20 @@ unsafe impl Send for Capture {}
 impl Capture {
     pub fn start(encoder: Arc<Encoder>, subject: Subject) -> Result<Self> {
         let shows_cursor = matches!(subject, Subject::Display(_));
+        let from_new_process = match subject {
+            Subject::Display(id) => super::display::scale_if_new(id.unwrap_or_else(CGMainDisplayID)),
+            #[cfg(debug_assertions)]
+            Subject::WindowOf(_) => None,
+        };
         let filter = filter(subject)?;
+        let scale = from_new_process.unwrap_or_else(|| f64::from(unsafe { filter.pointPixelScale() }));
         let queue = DispatchQueue::new("wingseat.capture", None);
         let output = FrameOutput::new(encoder);
         let stream = unsafe {
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
-                &configuration(&filter, shows_cursor),
+                &configuration(&filter, scale, shows_cursor),
                 Some(ProtocolObject::from_ref(&*output)),
             );
             stream
@@ -124,10 +130,13 @@ struct SendFilter(Result<Retained<SCContentFilter>, Option<String>>);
 // SAFETY: SCContentFilter is a description of what to capture that nobody changes.
 unsafe impl Send for SendFilter {}
 
-unsafe fn configuration(filter: &SCContentFilter, shows_cursor: bool) -> Retained<SCStreamConfiguration> {
+unsafe fn configuration(
+    filter: &SCContentFilter,
+    scale: f64,
+    shows_cursor: bool,
+) -> Retained<SCStreamConfiguration> {
     unsafe {
         let points = filter.contentRect().size;
-        let scale = f64::from(filter.pointPixelScale());
         let (width, height) = (points.width * scale, points.height * scale);
         let shrink = (MAX_LONG_EDGE / width.max(height)).min(1.0);
         let even = |pixels: f64| (pixels * shrink / 2.0).round() as usize * 2;
